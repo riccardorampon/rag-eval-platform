@@ -1,0 +1,52 @@
+version: '3'
+
+dotenv: ['.env']
+
+tasks:
+  setup:
+    desc: Install deps, create .env, start db, migrate, install git hook
+    cmds:
+      - uv sync --directory backend
+      - '[ -f .env ] || cp .env.example .env'
+      - task: db:up
+      # Sub-process so a freshly copied .env is loaded.
+      - '{{.TASK_EXE}} db:migrate'
+      - git config core.hooksPath .githooks
+
+  db:up:
+    desc: Start Postgres and wait until healthy
+    cmds:
+      - docker compose up -d --wait db
+
+  db:migrate:
+    desc: Apply Alembic migrations
+    dir: backend
+    cmds:
+      - uv run alembic upgrade head
+
+  dev:
+    desc: Run db, API and worker on the host with reload
+    cmds:
+      - task: db:up
+      - '{{.TASK_EXE}} --output=prefixed --parallel dev:api dev:worker'
+
+  dev:api:
+    dir: backend
+    cmds:
+      - uv run uvicorn rag_eval.api:app --reload --reload-dir src --port 8000
+
+  dev:worker:
+    dir: backend
+    cmds:
+      - uv run watchfiles "python -m rag_eval.worker" src
+
+  test:unit:
+    desc: Unit tests (no DB, no Ollama)
+    dir: backend
+    cmds:
+      - uv run pytest tests/unit
+
+  test:
+    desc: All tests
+    cmds:
+      - task: test:unit
