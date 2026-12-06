@@ -1,7 +1,7 @@
 # Roadmap — task decomposition
 
 Breaks the v1 design (`docs/superpowers/specs/2026-12-06-rag-eval-platform-design.md`) into development branches.
-Each branch is planned in detail in its own session, merged into `main` when its acceptance check passes, and leaves the repo runnable.
+Each branch is planned in detail in its own session, merged into `develop` when its acceptance check passes, and leaves the repo runnable.
 
 Rules for every branch:
 - It adds the `task` commands for what it delivers (the Taskfile grows with the features).

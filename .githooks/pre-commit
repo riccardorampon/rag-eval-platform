@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -e
+cd "$(git rev-parse --show-toplevel)"
+uv run --directory backend ruff check .
+uv run --directory backend ruff format --check .
+npm --prefix frontend run check
