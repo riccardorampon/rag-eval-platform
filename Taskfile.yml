@@ -7,6 +7,7 @@ tasks:
     desc: Install deps, create .env, start db, migrate, install git hook
     cmds:
       - uv sync --directory backend
+      - npm --prefix frontend ci
       - '[ -f .env ] || cp .env.example .env'
       - task: db:up
       # Sub-process so a freshly copied .env is loaded.
@@ -25,10 +26,10 @@ tasks:
       - uv run alembic upgrade head
 
   dev:
-    desc: Run db, API and worker on the host with reload
+    desc: Run db, API, worker and Vite on the host with reload
     cmds:
       - task: db:up
-      - '{{.TASK_EXE}} --output=prefixed --parallel dev:api dev:worker'
+      - '{{.TASK_EXE}} --output=prefixed --parallel dev:api dev:worker dev:web'
 
   dev:api:
     dir: backend
@@ -39,6 +40,11 @@ tasks:
     dir: backend
     cmds:
       - uv run watchfiles "python -m rag_eval.worker" src
+
+  dev:web:
+    dir: frontend
+    cmds:
+      - npm run dev
 
   test:unit:
     desc: Unit tests (no DB, no Ollama)
