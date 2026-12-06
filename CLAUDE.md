@@ -4,123 +4,173 @@ Guidance for Claude Code when working in this repository.
 
 ## Project
 
-**rag-eval-platform** is a local-first platform for evaluating RAG (Retrieval-Augmented Generation) pipelines.
-The platform contains its own RAG pipeline. Users run evaluation jobs over a Q&A dataset with a chosen pipeline
-configuration (embedding model, top-k, generator model, prompt), and compare runs in a web UI on quality **and latency**.
-All models run locally. No data leaves the machine. Single user, no authentication.
+**rag-eval-platform** is a personal lab: a hand-made evaluation platform for RAG (Retrieval-Augmented Generation).
+The platform contains its own RAG pipeline. The user runs evaluation jobs, compares runs side by side, and analyzes failed answers through metrics.
 
-Status: early stage. Items marked **(proposed)** are defaults until the requirements say otherwise.
+- **Hand-made is the point.** All metrics are implemented here, by hand. Do not import Ragas, DeepEval or similar evaluation libraries; their published metric definitions are reference material only.
+- Single user, local only, no authentication. No data leaves the machine.
+- Not a product: no polish beyond what makes the lab comfortable to use.
+
+## Tech stack
+
+| Area | Choice |
+|---|---|
+| Backend | Python 3.12, `uv`, FastAPI, SQLAlchemy 2 + Alembic, `pgvector` (Python), official `ollama` client, `datasets` (one-off HF import) |
+| Backend tooling | `pytest`, ruff (lint + format), pyright |
+| Frontend | React + TypeScript + Vite, TanStack Query, Recharts, npm |
+| Frontend tooling | Biome (lint + format), `tsc`, Playwright (e2e, in `frontend/e2e/`) |
+| Task runner | go-task (`Taskfile.yml`) |
+| Database | Postgres + pgvector (`pgvector/pgvector` image) |
+| Models | Ollama on the host |
+| Orchestration | Docker Compose |
 
 ## Repository layout
 
 ```
 .
-├── frontend/           # Platform UI: datasets, run launcher, results and run comparison
-├── backend/            # API, RAG pipeline, evaluation jobs
-├── docker-compose.yml  # Runs the whole stack
+├── frontend/           # React app: runs, run detail, failure analysis, comparison
+├── backend/            # FastAPI API, worker, RAG pipeline, metrics (one image)
+├── docker-compose.yml
 └── CLAUDE.md
 ```
 
-- `frontend/` talks to `backend/` only through its HTTP API. It never calls models or the database directly.
+- `frontend/` talks to the API only. It never calls models or the database directly.
 - `backend/` owns all model calls, retrieval, scoring and persistence.
 
 ## Architecture
 
 ```
-browser ──> frontend ──HTTP──> backend API ──> job runner ──> RAG pipeline ──> Ollama (host)
-                                    │                │              │
-                                    └──────> Postgres + pgvector <──┘
+browser ──> frontend ──HTTP──> api ──(jobs table)──> worker ──> RAG pipeline ──> Ollama (host)
+                                │                       │             │
+                                └────────> Postgres + pgvector <──────┘
 ```
 
-- **Backend (proposed):** Python + FastAPI.
-- **Frontend (proposed):** React + TypeScript + Vite.
-- **Storage:** Postgres with the pgvector extension. One database for the corpus + embeddings, datasets, runs and per-sample scores.
+- **api** and **worker** are the same backend image with different commands.
+- **Job queue = a Postgres table.** The API inserts a job row; the worker claims it with `SELECT ... FOR UPDATE SKIP LOCKED`. No Redis, no Celery.
+- **One job at a time.** The GPU is the bottleneck; parallel jobs only distort latency numbers.
+- The worker is a separate process so jobs survive API restarts and dev auto-reload. Long-running work never runs in a request handler.
 
 ### RAG pipeline
 
-The RAG pipeline is a Python package inside `backend/` (`backend/.../rag/`), in the same image. Not a separate container.
-- The job runner calls it in-process with a config object. The config is the thing under evaluation.
-- Keep a narrow interface: `answer(question, config) -> (answer, retrieved_chunks, timings)`. Nothing else in the backend reaches into pipeline internals,
-  so extracting it into a service later stays cheap if a real need appears.
+A Python package inside `backend/`. The worker calls it in-process with a config object; the config is the thing under evaluation.
+Narrow interface: `answer(question, config) -> (answer, retrieved_chunks, timings)`. Nothing else reaches into pipeline internals.
 
-### Evaluation jobs
+### Runs and scoring are separate
 
-A run executes **stage by stage over the whole dataset**, not question by question:
-1. Ingest: embed the corpus with the run's embedding model. Cache per embedding model, re-use across runs.
-2. Retrieve: embed questions, query pgvector.
-3. Generate: generator LLM answers every question.
-4. Score: deterministic retrieval metrics, then the judge LLM scores every answer.
+- A **run** = a fixed config applied to a named question subset. It produces and stores, per question: retrieved passage IDs with rank and score, the full prompt sent, the answer, and timings. A run's outputs are never regenerated.
+- Run config: embedding model, top-k, generator model, RAG prompt version.
+- A **scoring pass** = metrics computed over a stored run, with a chosen judge model and judge prompt version. A run can have many scoring passes. Changing a metric means re-scoring, not re-running, so comparisons stay fair.
+- Run execution is stage by stage over the whole subset (ingest → retrieve → generate), then scoring. Each stage's output is persisted, so a failed job resumes and the UI shows progress.
+- **Subsets** are named, fixed lists of question IDs (for example `dev-100`). Runs on the same subset are directly comparable.
 
-Reasons: each stage's outputs are persisted, so a failed run resumes and the UI can show progress; and a larger model
-that does not share VRAM with the others can be compared without Ollama reloading models on every call.
-Long-running work never runs inside a request handler.
+### Metrics (v1, all hand-made)
 
-### Metrics
+| Metric | Kind | Answers |
+|---|---|---|
+| hit@k, MRR, precision@k, recall@k | deterministic, by passage ID | Did retrieval find the right passages, at what rank? |
+| Answer correctness | judge LLM vs. reference answer | Is the answer right? |
+| Faithfulness | judge LLM: claims in the answer supported by the retrieved passages | Did the model make things up? |
+| Latency | from Ollama timings (`total_duration`, `prompt_eval_duration`, `eval_duration`, `eval_count`) | Per question: embedding, retrieval, generation ms, tokens/s. p50/p95 per run |
 
-- **v1 (simple):**
-  - Retrieval, deterministic, by passage ID: hit rate@k, MRR, precision@k. Recall@k is capped by k when a question has more relevant passages than k (up to 157 in BioASQ): report it, but do not rank configs on it alone.
-  - Generation: answer correctness vs. the reference answer, judged by the judge LLM with one versioned prompt, binary verdict, temperature 0.
-  - Latency, per question: embedding, retrieval, generation (from Ollama's `total_duration`, `prompt_eval_duration`, `eval_duration`, `eval_count`), and tokens/s. Report p50 and p95 per run.
-- **Target:** Ragas or DeepEval metrics (faithfulness, answer relevancy, context precision/recall), with Ollama as the LLM backend.
-  v1 metrics write to the same per-sample score table, so the frameworks plug in as more metric rows.
+- Recall@k is capped by k when a question has more relevant passages than k (up to 157 in BioASQ): report it, do not rank configs on it alone.
+- Store the judge's reasoning with every verdict: failure analysis needs it.
+- **Failure categories** (derived per question, used as UI filters):
+  - retrieval miss: no relevant passage retrieved, answer wrong
+  - hallucination: low faithfulness
+  - generation failure: relevant passage retrieved, answer faithful, but wrong
+- All metric results go in one per-sample score table (scoring pass × question × metric), so new metrics are new rows.
+
+### UI
+
+1. **Runs list**: config, status/progress, headline metrics; select runs to compare; start a new run.
+2. **New run**: subset, embedding model, k, generator, prompt version.
+3. **Run detail**: aggregate metrics and latency percentiles; question table filterable by failure category.
+   Question drill-down: question, reference and generated answer, retrieved passages in rank order with expected ones marked, judge verdicts and reasoning, timings, exact prompt.
+4. **Re-score**: new scoring pass on an existing run (judge model, judge prompt version).
+5. **Compare**: aggregate metrics for N runs side by side; per-question diff for exactly 2 runs (right in A / wrong in B, and the reverse).
 
 ## Dataset
 
-**[enelpol/rag-mini-bioasq](https://huggingface.co/datasets/enelpol/rag-mini-bioasq)**: the cleaned version of `rag-datasets/rag-mini-bioasq` (dead "nan" passages filled, duplicates removed, passage IDs fixed). License CC-BY-2.5. Biomedical (PubMed abstracts).
+**[enelpol/rag-mini-bioasq](https://huggingface.co/datasets/enelpol/rag-mini-bioasq)**: cleaned version of `rag-datasets/rag-mini-bioasq`. License CC-BY-2.5. Biomedical (PubMed abstracts).
 
 | Config | Split | Rows | Fields |
 |---|---|---|---|
 | `question-answer-passages` | `test` / `train` | 707 / 4012 | `id`, `question`, `answer`, `relevant_passage_ids` (list of int) |
 | `text-corpus` | `test` | 40,181 | `id`, `passage` |
 
-- The corpus is already split into passages, and ground truth is by passage ID. A retrieved passage is a hit when its ID is in `relevant_passage_ids`.
-- Consequence: chunking is fixed by the dataset. Each passage is stored as one chunk with its original ID. Do not re-chunk it.
-- Evaluate on the `test` split. Use a subset (for example 100 questions) for fast iteration; the corpus is always ingested in full.
+- Ground truth is by passage ID: a retrieved passage is a hit when its ID is in `relevant_passage_ids`.
+- Chunking is fixed by the dataset: one passage = one chunk, original ID kept. Do not re-chunk.
+- Evaluate on the `test` split. The corpus is always ingested in full; embeddings are cached per embedding model.
 
-Later candidates: [ServiceNow/repliqa](https://huggingface.co/datasets/ServiceNow/repliqa) (fictional docs, text ground truth, lets chunking vary), [yixuantt/MultiHopRAG](https://huggingface.co/datasets/yixuantt/MultiHopRAG) (multi-hop).
+Later candidates: [ServiceNow/repliqa](https://huggingface.co/datasets/ServiceNow/repliqa) (lets chunking vary), [yixuantt/MultiHopRAG](https://huggingface.co/datasets/yixuantt/MultiHopRAG).
 
 ## Local models
 
 Ollama runs on the **host**, not in Docker (AMD RX 9070, ROCm; GPU passthrough to containers is fragile).
 Hardware budget: **16 GB VRAM, 32 GB RAM** (OS, IDE, browser and the Docker stack use ~10–12 GB of RAM).
+The default set fits in VRAM all at once (~8 GB + KV cache).
 
-Goal: light models with low latency. The default set fits in VRAM **all at once** (~8 GB + KV cache), so no model reloads between stages.
-
-| Role | Model | Size | Status |
-|---|---|---|---|
-| Embeddings | `bge-m3` | 1.2 GB | installed. 1024 dims. Off the latency path: corpus embedding is one-off, a query embeds in milliseconds |
-| Embeddings (light alternative) | `nomic-embed-text` | 274 MB | to pull. 768 dims. Compare against `bge-m3` as a run config |
-| Generator | `qwen3.5:4b` | 3.3 GB | to pull |
-| Judge | `gemma3:4b` | 3.4 GB | to pull. Different family from the generator, to reduce self-preference bias |
-| Smoke tests | `llama3.2` (3B) | 2.0 GB | installed |
-| Heavier comparison | `qwen3.5:9b` | 6.6 GB | installed. Use to measure quality vs. latency trade-off |
+| Role | Model | Size |
+|---|---|---|
+| Embeddings (default) | `bge-m3` | 1.2 GB, 1024 dims |
+| Embeddings (light) | `nomic-embed-text` | 274 MB, 768 dims |
+| Generator (default) | `qwen3.5:4b` | 3.3 GB |
+| Generator (heavier comparison) | `qwen3.5:9b` | 6.6 GB |
+| Judge | `gemma3:4b` | 3.4 GB, different family from the generator |
+| Smoke tests | `llama3.2` (3B) | 2.0 GB |
 
 Latency rules:
-- **Turn off thinking** for Qwen3.5 (`think: false` in the Ollama API). Reasoning tokens multiply generation time.
-- Set `num_ctx` explicitly. BioASQ passages are abstracts: top-5 fits in 4096 tokens. Large defaults waste VRAM on KV cache.
-- Keep models loaded: `OLLAMA_MAX_LOADED_MODELS=3` and a long `keep_alive` on the host. A cold load costs seconds and pollutes latency numbers: warm up each model before a run's timed stage.
-- Judge output: one short JSON verdict, small `num_predict`.
-- A 4B judge is noisy. Spot-check its verdicts on a sample before trusting a run comparison.
+- Turn off thinking for Qwen3.5 (`think: false`).
+- Set `num_ctx` explicitly (4096 fits top-5 BioASQ abstracts).
+- Keep models loaded (`OLLAMA_MAX_LOADED_MODELS=3`, long `keep_alive`) and warm up each model before a timed stage.
+- Judge output: short JSON verdict + reasoning, temperature 0.
+- A 4B judge is noisy: spot-check verdicts before trusting a comparison.
 
-Model names are configuration (env vars and per-run config), never hard-coded: comparing models is the point of the platform.
-Do not use the same model as generator and judge in a reported comparison.
+Model names are configuration, never hard-coded. Do not use the same model as generator and judge in a reported comparison.
 
 ## Docker Compose
 
-- Services: `frontend`, `backend`, `db` (`pgvector/pgvector` image). Ollama is external (host).
-- The backend reaches Ollama at `http://host.docker.internal:11434`. Add `extra_hosts: ["host.docker.internal:host-gateway"]` to the backend service (needed on Linux).
-- On the host, Ollama must listen on all interfaces for containers to reach it: `OLLAMA_HOST=0.0.0.0` in the Ollama systemd service.
+- Services: `frontend`, `api`, `worker`, `db`. Ollama is external (host).
+- `api` and `worker` reach Ollama at `http://host.docker.internal:11434`; both need `extra_hosts: ["host.docker.internal:host-gateway"]` (Linux).
+- On the host, Ollama must listen on all interfaces: `OLLAMA_HOST=0.0.0.0` in the Ollama systemd service.
 - Configuration lives in `.env` (git-ignored). Keep `.env.example` up to date.
 
 ```bash
-docker compose up --build      # start the stack
-docker compose logs -f backend # follow backend / job logs
-docker compose down            # stop
+docker compose up --build       # start the stack
+docker compose logs -f worker   # follow job logs
+docker compose down             # stop
 ```
+
+## Developer experience
+
+DX is a priority. Everything goes through `task` (go-task, `Taskfile.yml` at the repo root).
+Design: `docs/superpowers/specs/2026-12-06-rag-eval-platform-design.md`. Work breakdown and branch order: `docs/roadmap.md`.
+
+**Dev loop: app on the host, only Postgres in Docker.** `task dev` runs db + api (`uvicorn --reload`, :8000) + worker (`watchfiles`) + Vite (:5173, proxies `/api`).
+On the host, Ollama is at `http://localhost:11434`. Full Compose (`task up`) is for e2e and "real" runs; it shares the `db` volume with host dev.
+
+```bash
+task setup             # deps, .env, db, migrations, git hook, Playwright
+task doctor            # Docker, db, Ollama (host + container), models pulled
+task dev               # start everything for development
+task data:import       # BioASQ into the dev DB + standard subsets
+task data:embed MODEL=bge-m3
+task rescore RUN=7 JUDGE=gemma3:4b   # re-score in the terminal, prints metrics
+task test:unit         # no DB, no Ollama
+task test:integration  # real Postgres test DB + fixture, fake Ollama client
+task test:e2e          # Playwright on the full Compose stack + fixture + real small models
+task check             # ruff, pyright, Biome, tsc
+task gen:api           # OpenAPI → TypeScript types for the frontend
+```
+
+- **Fixture dataset** (committed): ~10 BioASQ questions + their relevant passages + ~200 distractors. Used by integration and e2e tests.
+- Unit and integration tests use a deterministic fake Ollama client, never the real one. Only e2e touches real models, and asserts flow, not scores.
+- After changing an API route or schema, run `task gen:api`: the frontend must use the generated types.
+- Pre-commit hook (`.githooks/pre-commit`) runs ruff and Biome.
 
 ## Conventions
 
 - Keep it simple: no abstractions, services or config options until a real need exists.
-- Reproducibility: every run stores the dataset and subset, model names, prompts and parameters used.
-- LLM prompts (RAG and judge) live in versioned files in `backend/`, not inline strings.
-- Tests: `pytest` in `backend/`. Metric and scoring logic must have tests. Model calls are mocked in unit tests.
+- Reproducibility: every run and scoring pass stores the subset, model names, prompt versions and parameters used.
+- LLM prompts (RAG and judge) live in versioned files in `backend/`, not inline strings. Changing a prompt means a new version, never an edit in place.
+- Metric logic must have tests. Model calls are mocked in unit tests.
