@@ -46,6 +46,21 @@ tasks:
     cmds:
       - npm run dev
 
+  up:
+    desc: Build and start the full Compose stack (http://localhost:8080)
+    cmds:
+      - docker compose up -d --build --wait
+
+  down:
+    desc: Stop the Compose stack
+    cmds:
+      - docker compose down
+
+  logs:
+    desc: Follow Compose logs
+    cmds:
+      - docker compose logs -f
+
   test:unit:
     desc: Unit tests (no DB, no Ollama)
     dir: backend
