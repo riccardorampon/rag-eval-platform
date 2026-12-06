@@ -223,4 +223,7 @@ __marimo__/
 .streamlit/secrets.toml
 
 # vscode
-.vscode/
+.vscode/*
+!.vscode/launch.json
+# node
+node_modules/
