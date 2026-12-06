@@ -61,6 +61,11 @@ tasks:
     cmds:
       - docker compose logs -f
 
+  doctor:
+    desc: Check Docker, db, Ollama (host + container) and required models
+    cmds:
+      - scripts/doctor.sh
+
   test:unit:
     desc: Unit tests (no DB, no Ollama)
     dir: backend
