@@ -1,7 +1,7 @@
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from rag_eval.data import create_subset, load
+from rag_eval.data import create_subset, load, load_fixture
 from rag_eval.models import Passage, Question, Subset, SubsetQuestion
 
 
@@ -34,3 +34,21 @@ def test_create_subset_same_ids_noop_different_ids_raise(session):
     assert [r.question_id for r in rows] == [9_000_000_004, 9_000_000_003]
     with pytest.raises(ValueError):
         create_subset(session, "t", [9_000_000_003, 9_000_000_004])
+
+
+def test_fixture_loaded(session):
+    assert session.scalar(select(func.count()).select_from(Question)) == 10
+    assert 200 < session.scalar(select(func.count()).select_from(Passage)) <= 250
+    ids = session.scalars(
+        select(SubsetQuestion.question_id)
+        .join(Subset)
+        .where(Subset.name == "fixture")
+        .order_by(SubsetQuestion.position)
+    ).all()
+    assert len(ids) == 10 and ids == sorted(ids)
+
+
+def test_reloading_fixture_is_noop(session):
+    before = session.scalar(select(func.count()).select_from(Passage))
+    load_fixture(session)
+    assert session.scalar(select(func.count()).select_from(Passage)) == before

@@ -47,6 +47,20 @@ tasks:
     cmds:
       - uv run alembic revision --autogenerate -m "{{.MSG}}"
 
+  data:import:
+    desc: Import BioASQ (test split + corpus) into the dev DB, create standard subsets
+    dir: backend
+    cmds:
+      - task: db:up
+      - task: db:migrate
+      - uv run python -m rag_eval.data import
+
+  data:fixture:
+    desc: Regenerate the committed test fixture from BioASQ (output is committed)
+    dir: backend
+    cmds:
+      - uv run python -m rag_eval.data fixture
+
   dev:
     desc: Run db, API, worker and Vite on the host with reload
     cmds:

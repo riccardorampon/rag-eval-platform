@@ -37,6 +37,11 @@ def db_engine(create_database):
     assert engine.url.database == "rag_eval_test", engine.url.database
     create_database("rag_eval_test")
     command.upgrade(Config(str(BACKEND_DIR / "alembic.ini")), "head")
+
+    from rag_eval.data import load_fixture
+
+    with Session(engine) as s:
+        load_fixture(s)
     yield engine
 
 
