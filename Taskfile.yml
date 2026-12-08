@@ -1,0 +1,99 @@
+version: '3'
+
+dotenv: ['.env']
+
+tasks:
+  setup:
+    desc: Install deps, create .env, start db, migrate, install git hook
+    cmds:
+      - uv sync --directory backend
+      - npm --prefix frontend ci
+      - '[ -f .env ] || cp .env.example .env'
+      - task: db:up
+      # Sub-process so a freshly copied .env is loaded.
+      - '{{.TASK_EXE}} db:migrate'
+      - git config core.hooksPath .githooks
+
+  db:up:
+    desc: Start Postgres and wait until healthy
+    cmds:
+      - docker compose up -d --wait db
+
+  db:migrate:
+    desc: Apply Alembic migrations
+    dir: backend
+    cmds:
+      - uv run alembic upgrade head
+
+  dev:
+    desc: Run db, API, worker and Vite on the host with reload
+    cmds:
+      - task: db:up
+      - task: db:migrate
+      - '{{.TASK_EXE}} --output=prefixed --parallel dev:api dev:worker dev:web'
+
+  dev:api:
+    dir: backend
+    cmds:
+      - uv run uvicorn rag_eval.api:app --reload --reload-dir src --port 8000
+
+  dev:worker:
+    dir: backend
+    cmds:
+      - uv run watchfiles "python -m rag_eval.worker" src
+
+  dev:web:
+    dir: frontend
+    cmds:
+      - npm run dev
+
+  up:
+    desc: Build and start the full Compose stack (http://localhost:8080)
+    cmds:
+      - docker compose up -d --build --wait
+
+  down:
+    desc: Stop the Compose stack
+    cmds:
+      - docker compose down
+
+  logs:
+    desc: Follow Compose logs
+    cmds:
+      - docker compose logs -f
+
+  doctor:
+    desc: Check Docker, db, Ollama (host + container) and required models
+    cmds:
+      - scripts/doctor.sh
+
+  lint:
+    desc: Lint and format check (ruff, Biome); also run by the pre-commit hook
+    cmds:
+      - uv run --directory backend ruff check .
+      - uv run --directory backend ruff format --check .
+      - npm --prefix frontend run check
+
+  check:
+    desc: Lint, format check and typecheck (ruff, pyright, Biome, tsc)
+    cmds:
+      - task: lint
+      - uv run --directory backend pyright
+      - npm --prefix frontend run typecheck
+
+  fmt:
+    desc: Format backend and frontend
+    cmds:
+      - uv run --directory backend ruff format .
+      - npm --prefix frontend run fmt
+
+  test:unit:
+    desc: Unit tests (no DB, no Ollama)
+    dir: backend
+    cmds:
+      - uv run pytest tests/unit
+
+  test:
+    desc: All tests
+    cmds:
+      - task: test:unit
