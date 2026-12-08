@@ -31,7 +31,7 @@ venv = ".venv"
 typeCheckingMode = "standard"
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests/unit"]
 
 [dependency-groups]
 dev = [

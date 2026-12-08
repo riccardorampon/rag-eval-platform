@@ -25,6 +25,28 @@ tasks:
     cmds:
       - uv run alembic upgrade head
 
+  db:reset:
+    desc: Drop and recreate the dev DB, then migrate
+    cmds:
+      - task: db:up
+      - docker compose exec db dropdb -U $POSTGRES_USER --if-exists --force $POSTGRES_DB
+      - docker compose exec db createdb -U $POSTGRES_USER $POSTGRES_DB
+      - task: db:migrate
+
+  db:shell:
+    desc: psql into the dev DB
+    interactive: true
+    cmds:
+      - docker compose exec db psql -U $POSTGRES_USER $POSTGRES_DB
+
+  db:revision:
+    desc: 'Autogenerate an Alembic revision (task db:revision MSG="...")'
+    dir: backend
+    requires:
+      vars: [MSG]
+    cmds:
+      - uv run alembic revision --autogenerate -m "{{.MSG}}"
+
   dev:
     desc: Run db, API, worker and Vite on the host with reload
     cmds:
@@ -93,7 +115,15 @@ tasks:
     cmds:
       - uv run pytest tests/unit
 
+  test:integration:
+    desc: Integration tests (real Postgres test DB, fixture loaded)
+    dir: backend
+    cmds:
+      - task: db:up
+      - uv run pytest tests/integration
+
   test:
     desc: All tests
     cmds:
       - task: test:unit
+      - task: test:integration

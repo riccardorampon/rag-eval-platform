@@ -20,6 +20,8 @@ B0 scaffold-dx
 ```
 B5 can be developed in parallel with B2–B4 (pure metric functions + scoring storage need only the data model).
 B6 and B7 can proceed in parallel once B4 and B5 are merged.
+Each branch adds its own Alembic migration for the tables it uses. If B5 is developed in parallel with B4, Alembic gets
+two heads: merge them with `uv run alembic merge heads -m "merge"` (in `backend/`).
 
 ## Milestones
 
@@ -38,33 +40,35 @@ B6 and B7 can proceed in parallel once B4 and B5 are merged.
 - Taskfile: `setup`, `dev`, `up`/`down`/`logs`, `check`, `fmt`, `test:unit` (empty suite), `doctor`. `.env.example`, `.githooks/pre-commit`, VS Code launch configs.
 - **Done when:** `task setup && task dev` shows health OK in the browser; `task up` does the same in Compose; `task doctor` reports Ollama and models; `task check` green.
 
-### B1 `feat/data-model-import` — database and dataset
-- SQLAlchemy models + first Alembic migration: passages, embeddings, questions, subsets, runs, run results, scoring passes, scores, jobs.
-- `task db:migrate|reset|shell|revision`, `task data:import` (BioASQ test split + corpus, subsets `dev-20`, `dev-100`, `test-all`).
-- Fixture generation script (fixed seed) + committed fixture (~10 questions, relevant passages, ~200 distractors).
-- Integration test harness: `rag_eval_test` database recreated per session, fixture loaded → `task test:integration`.
+### B1 `features/data-model-import` — database and dataset
+- SQLAlchemy models + first Alembic migration: passages, questions, subsets (+ ordered membership). Nothing else.
+- `task db:reset|shell|revision`, `task data:import` (BioASQ test split + corpus, subsets `dev-20`, `dev-100`, `test-all`).
+- `task data:fixture`: fixture generator (fixed seed) + committed fixture (10 questions, relevant passages, 200 distractors).
+- Integration test harness: `rag_eval_test` database recreated per session, fixture loaded → `task test:integration`; `task test` = unit + integration.
 - **Done when:** import yields 707 questions and 40,181 passages; subsets are deterministic; integration suite runs on the fixture.
 
 ### B2 `feat/ollama-client` — model access and embeddings
 - Thin wrapper over the `ollama` client: embed (batched), chat (`think: false`, `num_ctx`, temperature), returns Ollama timings; warm-up; list models.
 - Deterministic fake client for tests.
+- Embeddings table + `CREATE EXTENSION vector` (own migration).
 - `task data:embed MODEL=…`: embed the corpus once per embedding model; exact vector search query.
 - **Done when:** fixture embeds with the fake in tests; `task data:embed MODEL=bge-m3` embeds the full corpus; a search on a known question returns its relevant passage.
 
 ### B3 `feat/rag-pipeline` — the system under test
 - `answer(question, config) -> (answer, retrieved_chunks, timings)`; run config (embedding model, k, generator, prompt version, `num_ctx`).
 - Versioned RAG prompt files (`v1`).
+- Runs + run results tables (own migration).
 - **Done when:** unit tests with the fake client cover retrieval order, prompt rendering and timings; a manual call with real models answers a BioASQ question.
 
 ### B4 `feat/worker-jobs` — running evaluations
-- Jobs queue (`FOR UPDATE SKIP LOCKED`, polling), one job at a time, progress and errors on the job row.
+- Jobs table (own migration). Jobs queue (`FOR UPDATE SKIP LOCKED`, polling), one job at a time, progress and errors on the job row.
 - Run job: ensure embeddings → warm up → retrieve all → generate all; each stage persisted; resume after restart.
 - `task run SUBSET=… EMBED=… K=… GEN=… PROMPT=…` enqueues a run; worker in `task dev` and Compose.
 - **Done when:** integration test runs a job on the fixture with the fake client to completion, and resumes correctly after an interruption mid-stage.
 
 ### B5 `feat/scoring-retrieval-metrics` — scoring framework + first metrics
 - Pure functions: hit@k, MRR, precision@k, recall@k; latency aggregates p50/p95, tokens/s.
-- Scoring pass + per-(question, metric) score rows; aggregates computed on read.
+- Scoring passes + scores tables (own migration); per-(question, metric) score rows; aggregates computed on read.
 - Score job kind for the worker; `task rescore RUN=…` runs inline and prints the metric table.
 - **Done when:** unit tests pin each metric on hand-computed cases (incl. no relevant retrieved, more relevant than k); `task rescore` prints metrics for a real run. → **M1 reached.**
 
