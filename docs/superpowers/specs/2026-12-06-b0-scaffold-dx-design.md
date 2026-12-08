@@ -89,7 +89,7 @@ Package name `rag_eval`, src layout (`uv init --package`), so tests import it wi
   - `OLLAMA_URL=http://localhost:11434` (host dev)
   - `REQUIRED_MODELS="bge-m3 nomic-embed-text qwen3.5:4b gemma3:4b llama3.2"` (checked by `doctor`; not `OLLAMA_MODELS`, which Ollama itself uses)
 - Taskfile loads `.env` with `dotenv: ['.env']` (missing file is ignored).
-- Compose: `api` and `worker` use `env_file: .env` and override `DATABASE_URL` (host `db`) and `OLLAMA_URL` (`http://host.docker.internal:11434`) in `environment:`.
+- Compose: backend services get only `DATABASE_URL` (host `db`, built from the `POSTGRES_*` values) and `OLLAMA_URL` (`http://host.docker.internal:11434`) via `environment:`; no `env_file` until a container needs more of `.env`.
 
 ### 5.3 Backend
 
@@ -132,7 +132,8 @@ Package name `rag_eval`, src layout (`uv init --package`), so tests import it wi
 | `dev:worker` | `watchfiles "python -m rag_eval.worker" src` |
 | `dev:web` | `npm run dev` (frontend) |
 | `up` / `down` / `logs` | `docker compose up -d --build --wait` / `docker compose down` / `docker compose logs -f` |
-| `check` | ruff check, ruff format --check, pyright, `npm run check`, `npm run typecheck` |
+| `lint` | ruff check, ruff format --check, `npm run check` (also the pre-commit hook) |
+| `check` | `lint`, pyright, `npm run typecheck` |
 | `fmt` | ruff format, `npm run fmt` |
 | `test:unit` | `pytest tests/unit` |
 | `test` | `test:unit` (B1 adds `test:integration`) |
@@ -149,12 +150,12 @@ A bash script that runs every check, prints `✓`/`✗` per line with a one-line
 3. Docker daemon running.
 4. `db` reachable: `docker compose exec db pg_isready` (fix: `task db:up`).
 5. Ollama from the host: `curl -sf $OLLAMA_URL/api/tags`.
-6. Ollama from a container: `docker run --rm --add-host host.docker.internal:host-gateway pgvector/pgvector:pg17 bash -c '</dev/tcp/host.docker.internal/11434'` (reuses the db image, nothing extra to pull). Fix printed: the `OLLAMA_HOST=0.0.0.0` systemd override from §3.
+6. Ollama from a container: `docker compose run --rm --no-deps worker python -c "…urlopen(OLLAMA_URL + '/api/tags')"` (tests the real Compose `extra_hosts` and `OLLAMA_URL`; first run builds the backend image). Fix printed: the `OLLAMA_HOST=0.0.0.0` systemd override from §3.
 7. Each model in `REQUIRED_MODELS` present in `/api/tags`.
 
 ### 5.8 Git hook, VS Code, ignore rules
 
-- `.githooks/pre-commit`: `ruff check` + `ruff format --check` (backend), `npm run check` (frontend). Plain bash, non-zero exit blocks the commit.
+- `.githooks/pre-commit`: `task lint` (`ruff check` + `ruff format --check` backend, `npm run check` frontend; `check` reuses it). Plain bash, non-zero exit blocks the commit.
 - `.vscode/launch.json`: `api` (debugpy, module `uvicorn`, `rag_eval.api:app --port 8000`, no reload), `worker` (module `rag_eval.worker`), compound `api + worker`. `cwd: backend`, `envFile: ${workspaceFolder}/.env`, `python: ${workspaceFolder}/backend/.venv/bin/python`. Used instead of `dev:api`/`dev:worker` when debugging.
 - `.gitignore`: `.vscode/` → `.vscode/*` + `!.vscode/launch.json` (keeps the personal `settings.json` out); add `node_modules/`.
 - `docs/roadmap.md`: "merged into `main`" → "merged into `develop`".

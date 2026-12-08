@@ -2,7 +2,6 @@ name: rag-eval
 
 x-backend: &backend
   build: ./backend
-  env_file: .env
   environment:
     DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
     OLLAMA_URL: http://host.docker.internal:11434
@@ -38,7 +37,8 @@ services:
     build: ./frontend
     ports: ["127.0.0.1:8080:80"]
     depends_on:
-      api: { condition: service_healthy }
+      # restart: nginx resolves `api` once at startup; a recreated api may get a new IP.
+      api: { condition: service_healthy, restart: true }
 
   db:
     image: pgvector/pgvector:pg17

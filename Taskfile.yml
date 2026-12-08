@@ -67,13 +67,18 @@ tasks:
     cmds:
       - scripts/doctor.sh
 
-  check:
-    desc: Lint, format check and typecheck (ruff, pyright, Biome, tsc)
+  lint:
+    desc: Lint and format check (ruff, Biome); also run by the pre-commit hook
     cmds:
       - uv run --directory backend ruff check .
       - uv run --directory backend ruff format --check .
-      - uv run --directory backend pyright
       - npm --prefix frontend run check
+
+  check:
+    desc: Lint, format check and typecheck (ruff, pyright, Biome, tsc)
+    cmds:
+      - task: lint
+      - uv run --directory backend pyright
       - npm --prefix frontend run typecheck
 
   fmt:

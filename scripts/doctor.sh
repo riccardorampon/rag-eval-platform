@@ -31,8 +31,10 @@ else
 	fail "Ollama not reachable from host ($OLLAMA_URL)" "start Ollama: systemctl start ollama"
 fi
 
-if docker run --rm --add-host host.docker.internal:host-gateway pgvector/pgvector:pg17 \
-	timeout 3 bash -c '</dev/tcp/host.docker.internal/11434' >/dev/null 2>&1; then
+# Runs in the worker container, so it tests the real Compose wiring (extra_hosts, OLLAMA_URL).
+# First run builds the backend image.
+if docker compose run --rm --no-deps worker python -c \
+	"import os, urllib.request; urllib.request.urlopen(os.environ['OLLAMA_URL'] + '/api/tags', timeout=3)" >/dev/null 2>&1; then
 	ok "Ollama reachable from containers"
 else
 	fail "Ollama not reachable from containers (listens on 127.0.0.1 only)" \
