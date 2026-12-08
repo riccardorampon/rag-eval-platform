@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
-type Health = { status: "ok" | "error"; db: string };
+// Mirrors the API's Health model; replaced by generated types once `task gen:api` exists (B7).
+type Health = { db: string };
 
 async function fetchHealth(): Promise<Health> {
 	const res = await fetch("/api/health");

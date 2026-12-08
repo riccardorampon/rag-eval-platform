@@ -29,6 +29,7 @@ tasks:
     desc: Run db, API, worker and Vite on the host with reload
     cmds:
       - task: db:up
+      - task: db:migrate
       - '{{.TASK_EXE}} --output=prefixed --parallel dev:api dev:worker dev:web'
 
   dev:api:

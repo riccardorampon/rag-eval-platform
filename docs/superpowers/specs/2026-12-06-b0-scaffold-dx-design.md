@@ -96,8 +96,9 @@ Package name `rag_eval`, src layout (`uv init --package`), so tests import it wi
 - Dependencies: `fastapi`, `uvicorn[standard]`, `sqlalchemy`, `psycopg[binary]`, `alembic`. Dev: `pytest`, `httpx` (TestClient), `ruff`, `pyright`, `watchfiles`.
 - `db.py`: one `create_engine(os.environ["DATABASE_URL"], pool_pre_ping=True, connect_args={"connect_timeout": 2})`.
 - `GET /api/health`: runs `SELECT 1`.
-  - OK → `200 {"status": "ok", "db": "ok"}`
-  - failure → `503 {"status": "error", "db": "<exception message>"}`
+  - OK → `200 {"db": "ok"}`
+  - failure → `503 {"db": "<exception message>"}`
+  - Returns a Pydantic `Health` model (both status codes declared), so the contract is in OpenAPI for `gen:api`.
   Routes carry the `/api` prefix in FastAPI itself, so Vite and nginx proxy paths through unchanged.
 - `worker.py`: configures logging, logs `worker started, idle`, then sleeps in a loop (2 s, the future polling interval). Exits cleanly on SIGTERM/SIGINT.
 - Alembic: `alembic init migrations`; `env.py` takes the URL from `DATABASE_URL`, `target_metadata = None` (B1 sets it). `alembic upgrade head` with no revisions succeeds.
@@ -114,8 +115,9 @@ Package name `rag_eval`, src layout (`uv init --package`), so tests import it wi
 
 - Fixed project `name: rag-eval`, so host dev (`task db:up` → `docker compose up -d --wait db`) and `task up` share the same `db` container and `pgdata` volume.
 - `db`: `pgvector/pgvector:pg17`, port `5432:5432`, `pg_isready` healthcheck, volume `pgdata`.
-- `api`: built from `backend/` (uv official image, `uv sync --frozen --no-dev`); command runs `alembic upgrade head`, then `exec uvicorn rag_eval.api:app --host 0.0.0.0 --port 8000`. Not published on the host (nginx proxies; avoids clashing with host dev on 8000). `depends_on: db (service_healthy)`, `extra_hosts: ["host.docker.internal:host-gateway"]`.
-- `worker`: same image, `python -m rag_eval.worker`, same env, `extra_hosts`, `depends_on`. `init: true` so signals reach Python.
+- `api`: built from `backend/` (uv official image, `uv sync --frozen --no-dev`); command `uvicorn rag_eval.api:app --host 0.0.0.0 --port 8000`. Not published on the host (nginx proxies; avoids clashing with host dev on 8000). `depends_on: migrate (service_completed_successfully)`, `extra_hosts: ["host.docker.internal:host-gateway"]`.
+- `migrate`: same image, one-shot `alembic upgrade head`, `depends_on: db (service_healthy)`. Sole owner of migrations in Compose.
+- `worker`: same image, `python -m rag_eval.worker`, same env, `extra_hosts`, `depends_on: migrate`. `init: true` so signals reach Python.
 - `frontend`: multi-stage, `node:24-alpine` builds, `nginx:alpine` serves `dist/` with SPA fallback and `location /api/ { proxy_pass http://api:8000; }`. Published on `8080:80`.
 
 ### 5.6 Taskfile
@@ -125,7 +127,7 @@ Package name `rag_eval`, src layout (`uv init --package`), so tests import it wi
 | `setup` | `uv sync` (backend), `npm ci` (frontend), `cp .env.example .env` if missing, `db:up`, then `task db:migrate` as a sub-process (so the freshly copied `.env` is loaded), `git config core.hooksPath .githooks` |
 | `db:up` | `docker compose up -d --wait db` |
 | `db:migrate` | `alembic upgrade head` (backend) |
-| `dev` | `db:up`, then `task --output=prefixed --parallel dev:api dev:worker dev:web` |
+| `dev` | `db:up`, `db:migrate`, then `task --output=prefixed --parallel dev:api dev:worker dev:web` |
 | `dev:api` | `uvicorn rag_eval.api:app --reload --port 8000` |
 | `dev:worker` | `watchfiles "python -m rag_eval.worker" src` |
 | `dev:web` | `npm run dev` (frontend) |
@@ -170,7 +172,7 @@ A bash script that runs every check, prints `✓`/`✗` per line with a one-line
 - Plain `os.environ`, no pydantic-settings.
 - `pgvector/pgvector:pg17` (newest stable at writing; pg16 is cached locally but there is no data to keep yet).
 - Compose frontend on port 8080; Compose `api` not published on the host.
-- Compose `api` runs migrations at startup.
+- Compose runs migrations in a one-shot `migrate` service that `api` and `worker` wait for.
 - Playwright install deferred from `setup` to B7.
 - TanStack Query used already for the health call; Recharts not installed until B9.
 - `doctor` as a bash script (`scripts/doctor.sh`), not Taskfile commands, so it reports all failures at once.

@@ -7,13 +7,20 @@ x-backend: &backend
     DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
     OLLAMA_URL: http://host.docker.internal:11434
   extra_hosts: ["host.docker.internal:host-gateway"]
-  depends_on:
-    db: { condition: service_healthy }
 
 services:
+  # One-shot: api and worker start only after the schema is current.
+  migrate:
+    <<: *backend
+    command: alembic upgrade head
+    depends_on:
+      db: { condition: service_healthy }
+
   api:
     <<: *backend
-    command: sh -c "alembic upgrade head && exec uvicorn rag_eval.api:app --host 0.0.0.0 --port 8000"
+    command: uvicorn rag_eval.api:app --host 0.0.0.0 --port 8000
+    depends_on:
+      migrate: { condition: service_completed_successfully }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 2s
@@ -24,6 +31,8 @@ services:
     <<: *backend
     command: python -m rag_eval.worker
     init: true
+    depends_on:
+      migrate: { condition: service_completed_successfully }
 
   frontend:
     build: ./frontend
