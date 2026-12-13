@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import BigInteger, DateTime, ForeignKey, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -14,6 +15,14 @@ class Passage(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     text: Mapped[str] = mapped_column(Text)
+
+
+class Embedding(Base):
+    __tablename__ = "embeddings"
+
+    model: Mapped[str] = mapped_column(Text, primary_key=True)
+    passage_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("passages.id"), primary_key=True)
+    embedding: Mapped[list[float]] = mapped_column(Vector())  # no dimension: one table for every model size
 
 
 class Question(Base):
