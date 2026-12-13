@@ -16,6 +16,7 @@ def test_fake_vector_ignores_short_words():
 def test_fake_vector_never_all_zeros():
     assert fake_vector("", 8) == [1.0] + [0.0] * 7
     assert any(fake_vector("a b c", 8))
+    assert any(fake_vector("glioma deficiency", 8))  # two words cancel out in one slot
 
 
 def test_canonical():

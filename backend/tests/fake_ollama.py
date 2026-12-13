@@ -17,12 +17,11 @@ def _words(text: str) -> int:
 def fake_vector(text: str, dim: int) -> list[float]:
     """Hashed bag of words (>= 5 letters), +-1 per word. blake2b, never hash(): that one is salted per process."""
     v = [0.0] * dim
-    words = [w for w in re.findall(r"\w+", text.lower()) if len(w) >= 5]
-    for w in words:
+    for w in (w for w in re.findall(r"\w+", text.lower()) if len(w) >= 5):
         h = int.from_bytes(hashlib.blake2b(w.encode(), digest_size=8).digest(), "big")
         v[h % dim] += 1.0 if (h >> 32) & 1 else -1.0
-    if not words:
-        v[0] = 1.0  # never a zero vector: cosine stays defined
+    if not any(v):
+        v[0] = 1.0  # never a zero vector (no words, or words cancelling out): cosine stays defined
     return v
 
 
