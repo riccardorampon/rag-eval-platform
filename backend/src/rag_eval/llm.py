@@ -24,7 +24,7 @@ class Client(Protocol):
         think: bool | None = None,
         stream: Literal[False] = False,
         options: Mapping[str, Any] | None = None,
-        keep_alive: str | None = None,
+        keep_alive: str,
     ) -> ollama.ChatResponse: ...
 
     def list(self) -> ollama.ListResponse: ...
@@ -55,6 +55,11 @@ def _timings(r: ollama.EmbedResponse | ollama.ChatResponse, wall_ms: float) -> T
         eval_ms=_ms(r.eval_duration),
         eval_count=r.eval_count,
     )
+
+
+def canonical(model: str) -> str:
+    """`bge-m3` -> `bge-m3:latest`, the name Ollama stores and lists. Store and compare model names in this form."""
+    return model if ":" in model else f"{model}:latest"
 
 
 def connect() -> ollama.Client:

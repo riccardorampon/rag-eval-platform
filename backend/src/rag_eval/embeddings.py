@@ -18,7 +18,8 @@ log = logging.getLogger(__name__)
 
 BATCH_SIZE = 64
 # Text an embedding model expects before each input: (query, document). Check the model card when adding a model.
-# Changing an entry makes that model's stored embeddings stale: delete them and embed again.
+# Changing an entry, or re-pulling a model under the same tag, makes that model's stored embeddings stale: delete
+# them and embed again. Stored rows are keyed by the tagged name only.
 PREFIXES = {"nomic-embed-text": ("search_query: ", "search_document: ")}
 
 
@@ -27,13 +28,9 @@ class Hit(NamedTuple):
     score: float  # cosine similarity, 1 - (embedding <=> query)
 
 
-def canonical(model: str) -> str:
-    """`bge-m3` -> `bge-m3:latest`, so both names share one set of stored embeddings."""
-    return model if ":" in model else f"{model}:latest"
-
-
 def prefixes(model: str) -> tuple[str, str]:
-    return PREFIXES.get(canonical(model).rsplit(":", 1)[0], ("", ""))
+    """(query, document) prefixes, looked up by the model name without its tag."""
+    return PREFIXES.get(model.rsplit(":", 1)[0], ("", ""))
 
 
 def embed_corpus(session: Session, client: llm.Client, model: str) -> int:
@@ -42,7 +39,7 @@ def embed_corpus(session: Session, client: llm.Client, model: str) -> int:
     Commits after each batch (unlike `data.load`, where the caller owns the transaction): the DB is the
     checkpoint, so an interrupted run resumes and a finished model costs one query. Never warms up: not timed.
     """
-    model = canonical(model)
+    model = llm.canonical(model)
     doc_prefix = prefixes(model)[1]
     missing = ~exists().where(Embedding.model == model, Embedding.passage_id == Passage.id)
     total = session.scalar(select(func.count()).select_from(Passage).where(missing)) or 0
@@ -65,7 +62,7 @@ def embed_corpus(session: Session, client: llm.Client, model: str) -> int:
 
 
 def embed_query(client: llm.Client, model: str, text: str) -> tuple[list[float], llm.Timings]:
-    model = canonical(model)
+    model = llm.canonical(model)
     vectors, timings = llm.embed(client, model, [prefixes(model)[0] + text])
     return vectors[0], timings
 
@@ -75,7 +72,7 @@ def search(session: Session, model: str, vector: Sequence[float], k: int) -> lis
     dist = Embedding.embedding.cosine_distance(vector)
     rows = session.execute(
         select(Embedding.passage_id, 1 - dist)
-        .where(Embedding.model == canonical(model))
+        .where(Embedding.model == llm.canonical(model))
         .order_by(dist, Embedding.passage_id)
         .limit(k)
     )
@@ -92,7 +89,7 @@ def main() -> None:
 
     with Session(engine) as session:
         embed_corpus(session, llm.connect(), args.model)  # Ctrl-C loses at most the current batch
-        model = canonical(args.model)
+        model = llm.canonical(args.model)
         count = session.scalar(select(func.count()).select_from(Embedding).where(Embedding.model == model))
         print(f"{model}: {count} embeddings stored")
 

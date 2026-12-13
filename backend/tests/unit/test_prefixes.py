@@ -1,6 +1,6 @@
 from fake_ollama import FakeOllama, fake_vector
 
-from rag_eval.embeddings import canonical, embed_query, prefixes
+from rag_eval.embeddings import embed_query, prefixes
 
 
 def test_fake_vector_is_deterministic():
@@ -17,11 +17,6 @@ def test_fake_vector_never_all_zeros():
     assert fake_vector("", 8) == [1.0] + [0.0] * 7
     assert any(fake_vector("a b c", 8))
     assert any(fake_vector("glioma deficiency", 8))  # two words cancel out in one slot
-
-
-def test_canonical():
-    assert canonical("bge-m3") == "bge-m3:latest"
-    assert canonical("qwen3.5:4b") == "qwen3.5:4b"
 
 
 def test_prefixes():

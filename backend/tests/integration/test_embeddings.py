@@ -2,7 +2,8 @@ import pytest
 from fake_ollama import FakeOllama
 from sqlalchemy import func, select
 
-from rag_eval.embeddings import canonical, embed_corpus, embed_query, search
+from rag_eval.embeddings import embed_corpus, embed_query, search
+from rag_eval.llm import canonical
 from rag_eval.models import Embedding, Passage, Question
 
 

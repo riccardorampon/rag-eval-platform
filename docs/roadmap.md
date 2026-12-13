@@ -63,6 +63,7 @@ two heads: merge them with `uv run alembic merge heads -m "merge"` (in `backend/
 ### B4 `feat/worker-jobs` — running evaluations
 - Jobs table (own migration). Jobs queue (`FOR UPDATE SKIP LOCKED`, polling), one job at a time, progress and errors on the job row.
 - Run job: ensure embeddings → warm up → retrieve all → generate all; each stage persisted; resume after restart.
+- `embeddings.embed_corpus` commits the session it is given after every batch. Decide whether the stage passes the job's session (progress commits with each batch) or a separate one.
 - `task run SUBSET=… EMBED=… K=… GEN=… PROMPT=…` enqueues a run; worker in `task dev` and Compose.
 - **Done when:** integration test runs a job on the fixture with the fake client to completion, and resumes correctly after an interruption mid-stage.
 

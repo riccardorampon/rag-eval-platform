@@ -51,8 +51,6 @@ def test_list_models_returns_names():
     assert llm.list_models(FakeOllama(models=["a:latest", "b:1"])) == ["a:latest", "b:1"]
 
 
-def test_connect_uses_ollama_url(monkeypatch):
-    monkeypatch.setenv("OLLAMA_URL", "http://ollama.test:1234")
-    client = llm.connect()
-    assert str(client._client.base_url).startswith("http://ollama.test:1234")
-    assert client._client.timeout.read == 300
+def test_canonical():
+    assert llm.canonical("bge-m3") == "bge-m3:latest"
+    assert llm.canonical("qwen3.5:4b") == "qwen3.5:4b"

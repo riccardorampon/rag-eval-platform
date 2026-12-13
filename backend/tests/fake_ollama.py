@@ -1,8 +1,11 @@
-"""Deterministic stand-in for `ollama.Client`: lexical vectors, fixed durations, every call recorded."""
+"""Deterministic stand-in for `ollama.Client`: lexical vectors, fixed durations, every call recorded.
+
+Signatures match `llm.Client`, not the full `ollama.Client`: pyright rejects the wrapper before it sends anything else.
+"""
 
 import hashlib
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from ollama import ChatResponse, EmbedResponse, ListResponse, Message
@@ -32,21 +35,12 @@ class FakeOllama:
         self.models = models if models is not None else ["bge-m3:latest", "nomic-embed-text:latest", "llama3.2:latest"]
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    def embed(
-        self,
-        model: str = "",
-        input: str | Sequence[str] = "",
-        truncate: bool | None = None,
-        options: Mapping[str, Any] | None = None,
-        keep_alive: float | str | None = None,
-        dimensions: int | None = None,
-    ) -> EmbedResponse:
-        self.calls.append(("embed", _args(locals())))
-        texts = [input] if isinstance(input, str) else list(input)
-        words = sum(_words(t) for t in texts)
+    def embed(self, *, model: str, input: Sequence[str], keep_alive: str) -> EmbedResponse:
+        self.calls.append(("embed", {"model": model, "input": input, "keep_alive": keep_alive}))
+        words = sum(_words(t) for t in input)
         return EmbedResponse(
             model=model,
-            embeddings=[fake_vector(t, self.dim) for t in texts],
+            embeddings=[fake_vector(t, self.dim) for t in input],
             load_duration=MS,
             total_duration=MS + MS * words,
             prompt_eval_count=words,
@@ -54,19 +48,16 @@ class FakeOllama:
 
     def chat(
         self,
-        model: str = "",
-        messages: Sequence[Mapping[str, Any] | Message] | None = None,
         *,
-        tools: Sequence[Mapping[str, Any] | Callable] | None = None,
+        model: str,
+        messages: Sequence[Mapping[str, str]],
+        think: bool | None = None,
         stream: Literal[False] = False,
-        think: bool | str | None = None,
-        logprobs: bool | None = None,
-        top_logprobs: int | None = None,
-        format: Any = None,
         options: Mapping[str, Any] | None = None,
-        keep_alive: float | str | None = None,
+        keep_alive: str,
     ) -> ChatResponse:
-        self.calls.append(("chat", _args(locals())))
+        kw = {"model": model, "messages": messages, "think": think, "stream": stream, "options": options}
+        self.calls.append(("chat", kw | {"keep_alive": keep_alive}))
         if not messages:
             return ChatResponse(
                 model=model,
@@ -76,7 +67,7 @@ class FakeOllama:
                 load_duration=MS,
                 total_duration=MS,
             )
-        prompt = sum(_words(m["content"] or "") for m in messages)
+        prompt = sum(_words(m["content"]) for m in messages)
         out = _words(self.reply)
         return ChatResponse(
             model=model,
@@ -95,7 +86,3 @@ class FakeOllama:
     def list(self) -> ListResponse:
         self.calls.append(("list", {}))
         return ListResponse(models=[ListResponse.Model(model=m) for m in self.models])
-
-
-def _args(frame_locals: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in frame_locals.items() if k != "self"}
