@@ -11,8 +11,10 @@ def test_standard_subsets_sizes_and_nesting():
     assert set(s["dev-100"]) <= set(IDS)
 
 
-def test_standard_subsets_deterministic():
-    assert standard_subsets(IDS) == standard_subsets(list(IDS))
+def test_standard_subsets_pinned():
+    # Golden values: catches a change in random.sample across Python versions, which would
+    # silently rebuild dev-100 with other questions after a db:reset.
+    assert standard_subsets(IDS)["dev-20"][:5] == [1654, 1114, 1025, 1281, 1250]
 
 
 def test_make_fixture():

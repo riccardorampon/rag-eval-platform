@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from rag_eval.models import Passage, Question, Subset, SubsetQuestion
 
 DATASET = "enelpol/rag-mini-bioasq"
-REVISION = "8a845907dc1cff31d42fa6f7bb9c6eef5f3ae6f6"  # HF commit, 2024-06-27: keeps subsets reproducible
+# HF commit, 2024-06-27: keeps subsets reproducible. Changing it needs `task db:reset`: the import skips existing IDs.
+REVISION = "8a845907dc1cff31d42fa6f7bb9c6eef5f3ae6f6"
 FIXTURE_DIR = Path(__file__).parents[2] / "tests/fixtures/bioasq"
 
 
@@ -91,16 +92,6 @@ def fetch_bioasq() -> tuple[list[dict], list[dict]]:
         return ds.to_list()
 
     return rows("question-answer-passages"), rows("text-corpus")
-
-
-def _read_jsonl(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-
-
-def load_fixture(session: Session) -> None:
-    questions = _read_jsonl(FIXTURE_DIR / "questions.jsonl")
-    load(session, questions, _read_jsonl(FIXTURE_DIR / "passages.jsonl"))
-    create_subset(session, "fixture", sorted(q["id"] for q in questions))
 
 
 def main() -> None:

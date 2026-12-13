@@ -1,7 +1,8 @@
 import pytest
+from conftest import load_fixture
 from sqlalchemy import func, select
 
-from rag_eval.data import create_subset, load, load_fixture
+from rag_eval.data import create_subset, load
 from rag_eval.models import Passage, Question, Subset, SubsetQuestion
 
 

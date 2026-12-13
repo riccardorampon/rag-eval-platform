@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -10,6 +11,18 @@ TEST_URL = make_url(os.environ["DATABASE_URL"]).set(database="rag_eval_test")
 os.environ["DATABASE_URL"] = TEST_URL.render_as_string(hide_password=False)
 
 BACKEND_DIR = Path(__file__).parents[2]
+
+
+def load_fixture(session: Session) -> None:
+    """Committed BioASQ fixture + subset `fixture` (all questions, ID order)."""
+    from rag_eval.data import FIXTURE_DIR, create_subset, load
+
+    questions, passages = (
+        [json.loads(line) for line in (FIXTURE_DIR / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()]
+        for name in ("questions", "passages")
+    )
+    load(session, questions, passages)
+    create_subset(session, "fixture", sorted(q["id"] for q in questions))
 
 
 @pytest.fixture(scope="session")
@@ -37,8 +50,6 @@ def db_engine(create_database):
     assert engine.url.database == "rag_eval_test", engine.url.database
     create_database("rag_eval_test")
     command.upgrade(Config(str(BACKEND_DIR / "alembic.ini")), "head")
-
-    from rag_eval.data import load_fixture
 
     with Session(engine) as s, s.begin():
         load_fixture(s)
