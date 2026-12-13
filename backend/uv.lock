@@ -1025,7 +1025,6 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
-    { name = "datasets" },
     { name = "fastapi" },
     { name = "psycopg", extra = ["binary"] },
     { name = "sqlalchemy" },
@@ -1034,6 +1033,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "datasets" },
     { name = "httpx2" },
     { name = "pyright" },
     { name = "pytest" },
@@ -1044,7 +1044,6 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "alembic", specifier = ">=1.20.1" },
-    { name = "datasets", specifier = ">=5.2.0" },
     { name = "fastapi", specifier = ">=0.165.2" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
     { name = "sqlalchemy", specifier = ">=2.1.10" },
@@ -1053,6 +1052,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "datasets", specifier = ">=5.2.0" },
     { name = "httpx2", specifier = ">=2.18.0" },
     { name = "pyright", specifier = ">=1.1.414" },
     { name = "pytest", specifier = ">=9.2.0" },

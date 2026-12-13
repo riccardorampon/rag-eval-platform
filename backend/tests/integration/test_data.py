@@ -18,7 +18,7 @@ def test_load_inserts_and_is_idempotent(session):
 
 
 def test_load_rejects_unknown_relevant_passage_and_writes_nothing(session):
-    with pytest.raises(ValueError, match="1"):
+    with pytest.raises(ValueError, match=r"^1 relevant passage"), session.begin_nested():
         load(session, [q(9_000_000_002, [9_999_999_999])], [{"id": 9_000_000_102, "passage": "y"}])
     assert session.get(Question, 9_000_000_002) is None
     assert session.get(Passage, 9_000_000_102) is None

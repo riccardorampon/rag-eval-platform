@@ -40,7 +40,7 @@ def db_engine(create_database):
 
     from rag_eval.data import load_fixture
 
-    with Session(engine) as s:
+    with Session(engine) as s, s.begin():
         load_fixture(s)
     yield engine
 

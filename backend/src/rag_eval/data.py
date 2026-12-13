@@ -32,56 +32,53 @@ def make_fixture(questions: list[dict], passages: list[dict]) -> tuple[list[dict
 
 
 def load(session: Session, questions: list[dict], passages: list[dict]) -> None:
-    """Insert dataset-shaped rows (existing IDs are skipped); abort if any relevant passage ID is missing."""
-    try:
-        if passages:
-            session.execute(
-                postgresql.insert(Passage).on_conflict_do_nothing(index_elements=["id"]),
-                [{"id": p["id"], "text": p["passage"]} for p in passages],
-            )
-        if questions:
-            session.execute(
-                postgresql.insert(Question).on_conflict_do_nothing(index_elements=["id"]),
-                [{k: q[k] for k in ("id", "question", "answer", "relevant_passage_ids")} for q in questions],
-            )
-        count, examples = session.execute(
-            text(
-                "SELECT count(DISTINCT r.id), (array_agg(DISTINCT r.id))[1:5] "
-                "FROM questions q CROSS JOIN LATERAL unnest(q.relevant_passage_ids) AS r(id) "
-                "WHERE NOT EXISTS (SELECT 1 FROM passages p WHERE p.id = r.id)"
-            )
-        ).one()
-        if count:
-            raise ValueError(f"{count} relevant passage ID(s) not in passages, e.g. {examples}")
-        session.commit()
-    except Exception:
-        session.rollback()
-        raise
+    """Insert dataset-shaped rows (existing IDs are skipped); raise if any relevant passage ID is missing.
+
+    The caller owns the transaction: on error, roll back.
+    """
+    if passages:
+        session.execute(
+            postgresql.insert(Passage).on_conflict_do_nothing(index_elements=["id"]),
+            [{"id": p["id"], "text": p["passage"]} for p in passages],
+        )
+    if questions:
+        session.execute(
+            postgresql.insert(Question).on_conflict_do_nothing(index_elements=["id"]),
+            [{k: q[k] for k in ("id", "question", "answer", "relevant_passage_ids")} for q in questions],
+        )
+    count, examples = session.execute(
+        text(
+            "SELECT count(DISTINCT r.id), (array_agg(DISTINCT r.id))[1:5] "
+            "FROM questions q CROSS JOIN LATERAL unnest(q.relevant_passage_ids) AS r(id) "
+            "WHERE NOT EXISTS (SELECT 1 FROM passages p WHERE p.id = r.id)"
+        )
+    ).one()
+    if count:
+        raise ValueError(f"{count} relevant passage ID(s) not in passages, e.g. {examples}")
 
 
 def create_subset(session: Session, name: str, question_ids: list[int]) -> None:
-    """Create a named, ordered subset. Same name and IDs: no-op. Same name, other IDs: ValueError."""
-    try:
-        subset_id = session.scalar(select(Subset.id).where(Subset.name == name))
-        if subset_id is not None:
-            existing = session.scalars(
-                select(SubsetQuestion.question_id)
-                .where(SubsetQuestion.subset_id == subset_id)
-                .order_by(SubsetQuestion.position)
-            ).all()
-            if list(existing) != list(question_ids):
-                raise ValueError(f"subset {name!r} exists with different questions; subsets are immutable")
-            return
-        subset = Subset(name=name)
-        session.add(subset)
-        session.flush()
-        session.add_all(
-            SubsetQuestion(subset_id=subset.id, position=i, question_id=qid) for i, qid in enumerate(question_ids)
-        )
-        session.commit()
-    except Exception:
-        session.rollback()
-        raise
+    """Create a named, ordered subset. Same name and IDs: no-op. Same name, other IDs: ValueError.
+
+    The caller owns the transaction: on error, roll back.
+    """
+    subset_id = session.scalar(select(Subset.id).where(Subset.name == name))
+    if subset_id is not None:
+        existing = session.scalars(
+            select(SubsetQuestion.question_id)
+            .where(SubsetQuestion.subset_id == subset_id)
+            .order_by(SubsetQuestion.position)
+        ).all()
+        if list(existing) != list(question_ids):
+            raise ValueError(f"subset {name!r} exists with different questions; subsets are immutable")
+        return
+    subset = Subset(name=name)
+    session.add(subset)
+    session.flush()
+    session.add_all(
+        SubsetQuestion(subset_id=subset.id, position=i, question_id=qid) for i, qid in enumerate(question_ids)
+    )
+    session.flush()
 
 
 def fetch_bioasq() -> tuple[list[dict], list[dict]]:
@@ -122,9 +119,10 @@ def main() -> None:
     from rag_eval.db import engine
 
     with Session(engine) as session:
-        load(session, questions, passages)
-        for name, ids in standard_subsets([q["id"] for q in questions]).items():
-            create_subset(session, name, ids)
+        with session.begin():  # rows + all subsets, all or nothing
+            load(session, questions, passages)
+            for name, ids in standard_subsets([q["id"] for q in questions]).items():
+                create_subset(session, name, ids)
         print(f"questions: {session.scalar(select(func.count()).select_from(Question))}")
         print(f"passages: {session.scalar(select(func.count()).select_from(Passage))}")
         sizes = session.execute(
