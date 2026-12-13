@@ -1,5 +1,6 @@
 """Per-model corpus embedding (resumable) and exact cosine search over the `embeddings` table."""
 
+import argparse
 import logging
 import time
 from collections.abc import Sequence
@@ -79,3 +80,22 @@ def search(session: Session, model: str, vector: Sequence[float], k: int) -> lis
         .limit(k)
     )
     return [Hit(*row) for row in rows]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="python -m rag_eval.embeddings")
+    parser.add_argument("model", help="Ollama embedding model, e.g. bge-m3")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+
+    from rag_eval.db import engine
+
+    with Session(engine) as session:
+        embed_corpus(session, llm.connect(), args.model)  # Ctrl-C loses at most the current batch
+        model = canonical(args.model)
+        count = session.scalar(select(func.count()).select_from(Embedding).where(Embedding.model == model))
+        print(f"{model}: {count} embeddings stored")
+
+
+if __name__ == "__main__":
+    main()

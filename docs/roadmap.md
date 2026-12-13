@@ -47,7 +47,7 @@ two heads: merge them with `uv run alembic merge heads -m "merge"` (in `backend/
 - Integration test harness: `rag_eval_test` database recreated per session, fixture loaded → `task test:integration`; `task test` = unit + integration.
 - **Done when:** import yields 707 questions and 40,181 passages; subsets are deterministic; integration suite runs on the fixture.
 
-### B2 `feat/ollama-client` — model access and embeddings
+### B2 `features/ollama-client` — model access and embeddings
 - Thin wrapper over the `ollama` client: embed (batched), chat (`think: false`, `num_ctx`, temperature), returns Ollama timings; warm-up; list models.
 - Deterministic fake client for tests.
 - Embeddings table + `CREATE EXTENSION vector` (own migration).
