@@ -31,10 +31,11 @@ venv = ".venv"
 typeCheckingMode = "standard"
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests/unit"]
 
 [dependency-groups]
 dev = [
+    "datasets>=5.2.0",  # one-off HF import on the host; kept out of the image
     "httpx2>=2.18.0",
     "pyright>=1.1.414",
     "pytest>=9.2.0",

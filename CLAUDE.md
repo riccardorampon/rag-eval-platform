@@ -160,6 +160,7 @@ task test:unit         # no DB, no Ollama
 task test:integration  # real Postgres test DB + fixture, fake Ollama client
 task test:e2e          # Playwright on the full Compose stack + fixture + real small models
 task check             # ruff, pyright, Biome, tsc
+task ci                # what GitHub Actions runs: check + all tests
 task gen:api           # OpenAPI → TypeScript types for the frontend
 ```
 
