@@ -9,6 +9,8 @@ requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.20.1",
     "fastapi>=0.165.2",
+    "ollama>=0.6.5",
+    "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.9",
     "sqlalchemy>=2.1.10",
     "uvicorn[standard]>=0.55.0",
@@ -29,9 +31,11 @@ include = ["src", "tests", "migrations"]
 venvPath = "."
 venv = ".venv"
 typeCheckingMode = "standard"
+extraPaths = ["tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
+pythonpath = ["tests"]
 
 [dependency-groups]
 dev = [
