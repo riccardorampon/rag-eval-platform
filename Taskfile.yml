@@ -61,6 +61,25 @@ tasks:
     cmds:
       - uv run python -m rag_eval.data fixture
 
+  data:embed:
+    desc: Embed the corpus with one embedding model, resumable (task data:embed MODEL=bge-m3)
+    dir: backend
+    requires:
+      vars: [MODEL]
+    cmds:
+      - task: db:up
+      - task: db:migrate
+      - uv run python -m rag_eval.embeddings {{.MODEL}}
+
+  ask:
+    desc: Answer one question with real models (task ask Q=2565 EMBED=bge-m3 K=5 GEN=qwen3.5:4b PROMPT=v1 [NUM_CTX=4096])
+    dir: backend
+    requires:
+      vars: [Q, EMBED, K, GEN, PROMPT]
+    cmds:
+      - task: db:up
+      - uv run python -m rag_eval.pipeline {{.Q}} --embed {{.EMBED}} --k {{.K}} --gen {{.GEN}} --prompt {{.PROMPT}}{{if .NUM_CTX}} --num-ctx {{.NUM_CTX}}{{end}}
+
   dev:
     desc: Run db, API, worker and Vite on the host with reload
     cmds:

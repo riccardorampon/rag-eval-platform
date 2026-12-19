@@ -47,7 +47,7 @@ two heads: merge them with `uv run alembic merge heads -m "merge"` (in `backend/
 - Integration test harness: `rag_eval_test` database recreated per session, fixture loaded → `task test:integration`; `task test` = unit + integration.
 - **Done when:** import yields 707 questions and 40,181 passages; subsets are deterministic; integration suite runs on the fixture.
 
-### B2 `feat/ollama-client` — model access and embeddings
+### B2 `features/ollama-client` — model access and embeddings
 - Thin wrapper over the `ollama` client: embed (batched), chat (`think: false`, `num_ctx`, temperature), returns Ollama timings; warm-up; list models.
 - Deterministic fake client for tests.
 - Embeddings table + `CREATE EXTENSION vector` (own migration).
@@ -63,6 +63,8 @@ two heads: merge them with `uv run alembic merge heads -m "merge"` (in `backend/
 ### B4 `feat/worker-jobs` — running evaluations
 - Jobs table (own migration). Jobs queue (`FOR UPDATE SKIP LOCKED`, polling), one job at a time, progress and errors on the job row.
 - Run job: ensure embeddings → warm up → retrieve all → generate all; each stage persisted; resume after restart.
+- `embeddings.embed_corpus` commits the session it is given after every batch. Decide whether the stage passes the job's session (progress commits with each batch) or a separate one.
+- Resume queries ("retrieve: subset questions with no result row", "generate: rows with no answer", both in subset position order) are drafted in B3's `test_resume_queries`: move them into code and point that test at them.
 - `task run SUBSET=… EMBED=… K=… GEN=… PROMPT=…` enqueues a run; worker in `task dev` and Compose.
 - **Done when:** integration test runs a job on the fixture with the fake client to completion, and resumes correctly after an interruption mid-stage.
 
