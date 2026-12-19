@@ -276,8 +276,9 @@ def main() -> None
 - **CLI** `python -m rag_eval.pipeline QUESTION_ID --embed M --k N --gen M --prompt V [--num-ctx 4096]`:
   1. `logging.basicConfig(level=INFO)`, `Session(engine)`, `client = llm.connect()`, build `RunConfig`;
   2. load the `Question` (exit with a message if missing);
-  3. **embedding guard**: count of `embeddings` rows for `config.embedding_model` vs count of `passages`; if lower,
-     exit non-zero with `"{model}: {n}/{total} passages embedded; run task data:embed MODEL=…"`;
+  3. **embedding guard**: `embeddings.missing_count(session, config.embedding_model)` (passages with no row for the
+     model, the same query `embed_corpus` counts with; B4's ensure-embeddings stage reuses it); if not 0, exit
+     non-zero with `"{model}: {missing} passages not embedded; run task data:embed MODEL=…"`;
   4. `warm_up`, then `answer`;
   5. print: question ID and text; reference answer; each hit as `rank  passage_id  score  ✓` (✓ when the ID is in
      `relevant_passage_ids`); relevant IDs not retrieved; the answer; one timings line (embed wall ms, search ms,

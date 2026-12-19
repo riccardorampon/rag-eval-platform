@@ -2,7 +2,7 @@ import pytest
 from fake_ollama import FakeOllama
 from sqlalchemy import func, select
 
-from rag_eval.embeddings import embed_corpus, embed_query, search
+from rag_eval.embeddings import embed_corpus, embed_query, missing_count, search
 from rag_eval.llm import canonical
 from rag_eval.models import Embedding, Passage, Question
 
@@ -22,6 +22,13 @@ def test_embed_corpus_embeds_fixture_in_batches_then_nothing(session):
     assert stored(session, "fake") == 223
     assert embed_corpus(session, fake, "fake") == 0
     assert len(embed_calls(fake)) == 4
+
+
+def test_missing_count_drops_to_zero_once_embedded(session):
+    assert missing_count(session, "fake") == 223
+    embed_corpus(session, FakeOllama(), "fake")
+    assert missing_count(session, "fake") == 0
+    assert missing_count(session, "other") == 223
 
 
 def test_embed_corpus_resumes_after_interrupt(session, monkeypatch):

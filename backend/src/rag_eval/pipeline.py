@@ -8,12 +8,12 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from rag_eval import embeddings, llm
 from rag_eval.embeddings import Hit
-from rag_eval.models import Embedding, Passage, Question
+from rag_eval.models import Passage, Question
 
 log = logging.getLogger(__name__)
 
@@ -148,10 +148,8 @@ def main() -> None:
         if q is None:
             sys.exit(f"question {args.question_id} not found")
         model = config.embedding_model
-        n = session.scalar(select(func.count()).select_from(Embedding).where(Embedding.model == model)) or 0
-        total = session.scalar(select(func.count()).select_from(Passage)) or 0
-        if n < total:
-            sys.exit(f"{model}: {n}/{total} passages embedded; run task data:embed MODEL={model}")
+        if missing := embeddings.missing_count(session, model):
+            sys.exit(f"{model}: {missing} passages not embedded; run task data:embed MODEL={model}")
 
         warm_up(client, config)
         r, g = answer(session, client, config, q.question)

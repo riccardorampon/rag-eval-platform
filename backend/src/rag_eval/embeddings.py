@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 from typing import NamedTuple
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import ColumnElement, exists, func, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
@@ -33,6 +33,17 @@ def prefixes(model: str) -> tuple[str, str]:
     return PREFIXES.get(model.rsplit(":", 1)[0], ("", ""))
 
 
+def _not_embedded(model: str) -> ColumnElement[bool]:
+    """Passages with no embedding row for `model` (canonical name)."""
+    return ~exists().where(Embedding.model == model, Embedding.passage_id == Passage.id)
+
+
+def missing_count(session: Session, model: str) -> int:
+    """Passages not embedded yet for `model`: 0 means the corpus is fully embedded."""
+    model = llm.canonical(model)
+    return session.scalar(select(func.count()).select_from(Passage).where(_not_embedded(model))) or 0
+
+
 def embed_corpus(session: Session, client: llm.Client, model: str) -> int:
     """Embed every passage that has no row for `model`; return how many this call embedded.
 
@@ -41,8 +52,8 @@ def embed_corpus(session: Session, client: llm.Client, model: str) -> int:
     """
     model = llm.canonical(model)
     doc_prefix = prefixes(model)[1]
-    missing = ~exists().where(Embedding.model == model, Embedding.passage_id == Passage.id)
-    total = session.scalar(select(func.count()).select_from(Passage).where(missing)) or 0
+    missing = _not_embedded(model)
+    total = missing_count(session, model)
     log.info("%s: %d passages to embed", model, total)
     done, start = 0, time.monotonic()
     while rows := session.execute(
