@@ -1,17 +1,19 @@
 """The system under test: run config, versioned RAG prompts, retrieve and generate stages."""
 
+import argparse
 import logging
+import sys
 import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from rag_eval import embeddings, llm
 from rag_eval.embeddings import Hit
-from rag_eval.models import Passage
+from rag_eval.models import Embedding, Passage, Question
 
 log = logging.getLogger(__name__)
 
@@ -110,3 +112,60 @@ def answer(session: Session, client: llm.Client, config: RunConfig, question: st
     """Both stages for one question. No warm-up: call `warm_up` first when timings matter."""
     r = retrieve(session, client, config, question)
     return r, generate(client, config, question, r.texts)
+
+
+def positive(value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {n}")
+    return n
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="python -m rag_eval.pipeline", description="Answer one question; no DB writes"
+    )
+    parser.add_argument("question_id", type=int)
+    parser.add_argument("--embed", required=True, help="embedding model, e.g. bge-m3")
+    parser.add_argument("--k", required=True, type=positive)
+    parser.add_argument("--gen", required=True, help="generator model, e.g. qwen3.5:4b")
+    parser.add_argument("--prompt", required=True, help="RAG prompt version, e.g. v1")
+    parser.add_argument("--num-ctx", type=positive, default=4096)
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    config = RunConfig(args.embed, args.k, args.gen, args.prompt, args.num_ctx)
+
+    from rag_eval.db import engine
+
+    with Session(engine) as session:
+        client = llm.connect()
+        q = session.get(Question, args.question_id)
+        if q is None:
+            sys.exit(f"question {args.question_id} not found")
+        model = config.embedding_model
+        n = session.scalar(select(func.count()).select_from(Embedding).where(Embedding.model == model)) or 0
+        total = session.scalar(select(func.count()).select_from(Passage)) or 0
+        if n < total:
+            sys.exit(f"{model}: {n}/{total} passages embedded; run task data:embed MODEL={model}")
+
+        warm_up(client, config)
+        r, g = answer(session, client, config, q.question)
+
+    relevant = set(q.relevant_passage_ids)
+    print(f"Q {q.id}: {q.question}\nReference: {q.answer}\n")
+    for rank, h in enumerate(r.hits, 1):
+        print(f"{rank:>3}  {h.passage_id:>10}  {h.score:.4f}  {'✓' if h.passage_id in relevant else ''}")
+    missed = sorted(relevant - {h.passage_id for h in r.hits})
+    print(f"relevant not retrieved: {missed or 'none'}\n\n{g.answer}\n")
+    e, t = r.embed_timings, g.timings
+    print(
+        f"embed {e.wall_ms:.0f} ms | search {r.search_ms:.1f} ms | generate {t.wall_ms:.0f} ms"
+        f" (prompt {t.prompt_eval_count} tok {t.prompt_eval_ms} ms, eval {t.eval_count} tok {t.eval_ms} ms)"
+        f" | load embed {e.load_ms} ms, gen {t.load_ms} ms"
+    )
+    if context_overflow(t.prompt_eval_count, config.num_ctx):
+        print(f"⚠ context overflow ({t.prompt_eval_count}/{config.num_ctx})")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,5 +1,6 @@
 import logging
 import re
+import sys
 import tomllib
 from dataclasses import replace
 
@@ -12,6 +13,7 @@ from rag_eval.pipeline import (
     RunConfig,
     context_overflow,
     generate,
+    main,
     prompt_versions,
     render,
     warm_up,
@@ -98,3 +100,12 @@ def test_warm_up_matches_timed_call():
     assert (calls[0]["model"], calls[0]["input"]) == ("bge-m3:latest", [])
     assert (calls[1]["model"], calls[1]["messages"]) == ("qwen3.5:4b", [])
     assert calls[1]["options"]["num_ctx"] == calls[2]["options"]["num_ctx"] == 4096
+
+
+@pytest.mark.parametrize("bad", [["--k", "0"], ["--k", "-1"], ["--num-ctx", "0"]])
+def test_cli_rejects_non_positive_ints(monkeypatch, bad):
+    args = ["2565", "--embed", "bge-m3", "--k", "5", "--gen", "qwen3.5:4b", "--prompt", "v1", *bad]
+    monkeypatch.setattr(sys, "argv", ["pipeline", *args])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2

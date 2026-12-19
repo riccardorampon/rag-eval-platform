@@ -53,7 +53,13 @@ browser ──> frontend ──HTTP──> api ──(jobs table)──> worker 
 ### RAG pipeline
 
 A Python package inside `backend/`. The worker calls it in-process with a config object; the config is the thing under evaluation.
-Narrow interface: `answer(question, config) -> (answer, retrieved_chunks, timings)`. Nothing else reaches into pipeline internals.
+Narrow interface (`rag_eval/pipeline.py`):
+- `retrieve(session, client, config, question) -> Retrieval`
+- `generate(client, config, question, passages) -> Generation`
+- `answer(session, client, config, question) -> (Retrieval, Generation)`
+
+B4 runs `retrieve` over the whole subset, stores, then `generate`, so the stages are public; callers warm up with `warm_up(client, config)`.
+Nothing else reaches into pipeline internals.
 
 ### Runs and scoring are separate
 
