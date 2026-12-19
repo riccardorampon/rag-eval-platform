@@ -37,7 +37,9 @@ class RunConfig:
 
 
 def prompt_versions() -> list[str]:
-    return sorted((p.stem for p in PROMPTS_DIR.glob("*.toml")), key=lambda v: int(v[1:]))
+    """Stems of the `v<N>.toml` files, by N (`v2` before `v10`). Other files, such as drafts, are not versions."""
+    stems = (p.stem for p in PROMPTS_DIR.glob("v*.toml"))
+    return sorted((v for v in stems if v[1:].isdecimal()), key=lambda v: int(v[1:]))
 
 
 def render(version: str, question: str, passages: list[str]) -> list[dict[str, str]]:
@@ -119,11 +121,15 @@ def answer(session: Session, client: llm.Client, config: RunConfig, question: st
     return r, generate(client, config, question, r.texts)
 
 
-def positive(value: str) -> int:
+def _positive(value: str) -> int:
     n = int(value)
     if n < 1:
         raise argparse.ArgumentTypeError(f"must be >= 1, got {n}")
     return n
+
+
+def _num(x: float | None) -> str:
+    return "-" if x is None else f"{x:.0f}"
 
 
 def main() -> None:
@@ -132,10 +138,10 @@ def main() -> None:
     )
     parser.add_argument("question_id", type=int)
     parser.add_argument("--embed", required=True, help="embedding model, e.g. bge-m3")
-    parser.add_argument("--k", required=True, type=positive)
+    parser.add_argument("--k", required=True, type=_positive)
     parser.add_argument("--gen", required=True, help="generator model, e.g. qwen3.5:4b")
     parser.add_argument("--prompt", required=True, choices=prompt_versions(), help="RAG prompt version")
-    parser.add_argument("--num-ctx", type=positive, default=4096)
+    parser.add_argument("--num-ctx", type=_positive, default=4096)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     config = RunConfig(args.embed, args.k, args.gen, args.prompt, args.num_ctx)
@@ -163,8 +169,9 @@ def main() -> None:
     e, t = r.embed_timings, g.timings
     print(
         f"embed {e.wall_ms:.0f} ms | search {r.search_ms:.1f} ms | generate {t.wall_ms:.0f} ms"
-        f" (prompt {t.prompt_eval_count} tok {t.prompt_eval_ms} ms, eval {t.eval_count} tok {t.eval_ms} ms)"
-        f" | load embed {e.load_ms} ms, gen {t.load_ms} ms"
+        f" (prompt {_num(t.prompt_eval_count)} tok {_num(t.prompt_eval_ms)} ms,"
+        f" eval {_num(t.eval_count)} tok {_num(t.eval_ms)} ms)"
+        f" | load embed {_num(e.load_ms)} ms, gen {_num(t.load_ms)} ms"
     )
     if context_overflow(t, config.num_ctx):
         print(f"⚠ context overflow ({t.prompt_eval_count} + {t.eval_count} tokens, num_ctx {config.num_ctx})")

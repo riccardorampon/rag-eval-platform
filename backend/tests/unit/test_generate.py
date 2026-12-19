@@ -53,9 +53,9 @@ def test_render_rejects_unknown_version(version):
         render(version, "Q?", ["p"])
 
 
-def test_prompt_versions_sort_numerically(monkeypatch, tmp_path):
+def test_prompt_versions_sort_numerically_and_skip_non_versions(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "PROMPTS_DIR", tmp_path)
-    for v in ("v1", "v10", "v2"):
+    for v in ("v1", "v10", "v2", "v2-draft", "draft", "v"):
         (tmp_path / f"{v}.toml").touch()
     assert prompt_versions() == ["v1", "v2", "v10"]
 

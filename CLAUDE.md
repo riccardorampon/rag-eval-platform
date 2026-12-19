@@ -58,7 +58,7 @@ Narrow interface (`rag_eval/pipeline.py`):
 - `generate(client, config, question, passages) -> Generation`
 - `answer(session, client, config, question) -> (Retrieval, Generation)`
 
-B4 runs `retrieve` over the whole subset, stores, then `generate`, so the stages are public; callers warm up with `warm_up(client, config)`.
+A run executes `retrieve` over the whole subset, stores, then `generate`, so the stages are public; callers warm up with `warm_up(client, config)`.
 Nothing else reaches into pipeline internals.
 
 ### Runs and scoring are separate

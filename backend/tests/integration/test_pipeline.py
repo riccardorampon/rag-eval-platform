@@ -137,6 +137,7 @@ def test_resume_queries(session):
     session.add_all([result(other, 4388)] + [generated(other, i) for i in ids[1:]])
     session.flush()
 
+    # Copies of B4's resume queries, written before B4 exists. When B4 lands, test its functions instead.
     to_retrieve = (
         select(SubsetQuestion.question_id)
         .where(
