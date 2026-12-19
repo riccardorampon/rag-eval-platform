@@ -1,9 +1,27 @@
+import logging
+import re
 import tomllib
+from dataclasses import replace
 
 import pytest
+from fake_ollama import FakeOllama
 
 from rag_eval import pipeline
-from rag_eval.pipeline import PROMPTS_DIR, RunConfig, prompt_versions, render
+from rag_eval.pipeline import (
+    PROMPTS_DIR,
+    RunConfig,
+    context_overflow,
+    generate,
+    prompt_versions,
+    render,
+    warm_up,
+)
+
+CONFIG = RunConfig("bge-m3", 5, "qwen3.5:4b", "v1", 4096)
+
+
+def words(s: str) -> int:
+    return len(re.findall(r"\w+", s))
 
 
 def test_run_config_canonicalizes_models():
@@ -37,3 +55,46 @@ def test_prompt_versions_sort_numerically(monkeypatch, tmp_path):
     for v in ("v1", "v10", "v2"):
         (tmp_path / f"{v}.toml").touch()
     assert prompt_versions() == ["v1", "v2", "v10"]
+
+
+def test_generate_sends_rendered_prompt_with_config_options():
+    fake = FakeOllama()
+    g = generate(fake, CONFIG, "Q?", ["p one", "p two"])
+    [(name, kw)] = fake.calls
+    assert name == "chat"
+    assert kw["model"] == "qwen3.5:4b"
+    assert kw["messages"] == render("v1", "Q?", ["p one", "p two"]) == g.messages
+    assert kw["options"] == {"num_ctx": 4096, "temperature": 0.0}
+    assert g.answer == "fake answer"
+    assert g.timings.prompt_eval_count == sum(words(m["content"]) for m in g.messages)
+    assert g.timings.eval_count == 2
+
+
+@pytest.mark.parametrize(
+    ("count", "num_ctx", "expected"), [(None, 4096, False), (4094, 4096, False), (4095, 4096, True), (5000, 4096, True)]
+)
+def test_context_overflow_threshold(count, num_ctx, expected):
+    assert context_overflow(count, num_ctx) is expected
+
+
+def test_generate_warns_on_overflow(caplog):
+    fake = FakeOllama()
+    with caplog.at_level(logging.WARNING, logger="rag_eval.pipeline"):
+        g = generate(fake, replace(CONFIG, num_ctx=10), "Q?", ["p"])
+    [rec] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert "10" in rec.getMessage() and str(g.timings.prompt_eval_count) in rec.getMessage()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="rag_eval.pipeline"):
+        generate(fake, CONFIG, "Q?", ["p"])
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+
+
+def test_warm_up_matches_timed_call():
+    fake = FakeOllama()
+    warm_up(fake, CONFIG)
+    generate(fake, CONFIG, "Q?", ["p"])
+    calls = [kw for _, kw in fake.calls]
+    assert [name for name, _ in fake.calls] == ["embed", "chat", "chat"]
+    assert (calls[0]["model"], calls[0]["input"]) == ("bge-m3:latest", [])
+    assert (calls[1]["model"], calls[1]["messages"]) == ("qwen3.5:4b", [])
+    assert calls[1]["options"]["num_ctx"] == calls[2]["options"]["num_ctx"] == 4096

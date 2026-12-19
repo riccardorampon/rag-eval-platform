@@ -1,10 +1,13 @@
 """The system under test: run config, versioned RAG prompts, retrieve and generate stages."""
 
+import logging
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 from rag_eval import llm
+
+log = logging.getLogger(__name__)
 
 PROMPTS_DIR = Path(__file__).parent / "prompts" / "rag"  # read at call time: tests monkeypatch it
 
@@ -39,3 +42,34 @@ def render(version: str, question: str, passages: list[str]) -> list[dict[str, s
         {"role": "system", "content": p["system"]},
         {"role": "user", "content": p["user"].format(question=question, passages=joined)},
     ]
+
+
+@dataclass(frozen=True)
+class Generation:
+    messages: list[dict[str, str]]  # exactly what llm.chat was given
+    answer: str
+    timings: llm.Timings
+
+
+def context_overflow(prompt_eval_count: int | None, num_ctx: int) -> bool:
+    """Ollama cuts an over-long prompt from the front and reports num_ctx - 1. The one definition: never copy it."""
+    return prompt_eval_count is not None and prompt_eval_count >= num_ctx - 1
+
+
+def generate(client: llm.Client, config: RunConfig, question: str, passages: list[str]) -> Generation:
+    """No DB, no warm-up: callers warm up with `warm_up`."""
+    messages = render(config.prompt_version, question, passages)
+    text, timings = llm.chat(client, config.generator, messages, num_ctx=config.num_ctx, temperature=config.temperature)
+    if context_overflow(timings.prompt_eval_count, config.num_ctx):
+        log.warning(
+            "context overflow: prompt_eval_count %s at num_ctx %d, prompt cut from the front",
+            timings.prompt_eval_count,
+            config.num_ctx,
+        )
+    return Generation(messages, text, timings)
+
+
+def warm_up(client: llm.Client, config: RunConfig) -> None:
+    """Load both models; the chat warm-up uses the same num_ctx as `generate` (a different one reloads the model)."""
+    llm.warm_up_embedding(client, config.embedding_model)
+    llm.warm_up_chat(client, config.generator, config.num_ctx)
