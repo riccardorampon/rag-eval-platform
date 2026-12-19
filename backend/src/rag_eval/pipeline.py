@@ -1,11 +1,17 @@
 """The system under test: run config, versioned RAG prompts, retrieve and generate stages."""
 
 import logging
+import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from rag_eval import llm
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from rag_eval import embeddings, llm
+from rag_eval.embeddings import Hit
+from rag_eval.models import Passage
 
 log = logging.getLogger(__name__)
 
@@ -73,3 +79,34 @@ def warm_up(client: llm.Client, config: RunConfig) -> None:
     """Load both models; the chat warm-up uses the same num_ctx as `generate` (a different one reloads the model)."""
     llm.warm_up_embedding(client, config.embedding_model)
     llm.warm_up_chat(client, config.generator, config.num_ctx)
+
+
+@dataclass(frozen=True)
+class Retrieval:
+    hits: list[Hit]  # rank order, from embeddings.search
+    texts: list[str]  # texts[i] is the text of hits[i]
+    embed_timings: llm.Timings
+    search_ms: float
+
+
+def passage_texts(session: Session, ids: list[int]) -> list[str]:
+    """Texts in the order of `ids`; KeyError on an ID with no passage."""
+    found = dict(session.execute(select(Passage.id, Passage.text).where(Passage.id.in_(ids))).tuples().all())
+    return [found[i] for i in ids]
+
+
+def retrieve(session: Session, client: llm.Client, config: RunConfig, question: str) -> Retrieval:
+    """No warm-up. Raises ValueError when the model has fewer than k embeddings."""
+    vector, embed_timings = embeddings.embed_query(client, config.embedding_model, question)
+    start = time.perf_counter()
+    hits = embeddings.search(session, config.embedding_model, vector, config.k)
+    search_ms = (time.perf_counter() - start) * 1000
+    if len(hits) < config.k:
+        raise ValueError(f"{config.embedding_model}: {len(hits)} hits for k={config.k}; is the corpus embedded?")
+    return Retrieval(hits, passage_texts(session, [h.passage_id for h in hits]), embed_timings, search_ms)
+
+
+def answer(session: Session, client: llm.Client, config: RunConfig, question: str) -> tuple[Retrieval, Generation]:
+    """Both stages for one question. No warm-up: call `warm_up` first when timings matter."""
+    r = retrieve(session, client, config, question)
+    return r, generate(client, config, question, r.texts)
