@@ -98,8 +98,9 @@ B4 runs the stages over a subset and writes the tables. B5 and B6 read what B3 s
      module constant (the value would live in two places).
 4. **Prompts.**
    - **Chosen: one TOML file per version** with `system`, `passage` and `user` templates (`str.format`), so every
-     rendering choice, including how one passage looks, is part of the version. A unit test pins the SHA-256 of every
-     released file. Versions are listed from the folder.
+     rendering choice, including how one passage looks, is part of the version. A unit test pins the SHA-256 of what every
+     released version renders for a fixed sample, so the code that assembles the messages is pinned too. Versions
+     are listed from the folder.
    - Rejected: two `.txt` files per version (the passage format would fall back into code). Jinja (a dependency for
      two substitutions). A prompt hash column on `runs` (the stored messages are a stronger record).
 5. **Stored prompt.**
@@ -306,13 +307,16 @@ def main() -> None
   - `generate`: one `chat` call with `model=config.generator`, `messages == render(...)`, options from the config;
     returns the fake's reply, the same messages, and Timings with `prompt_eval_count` = words of the messages.
   - **Overflow**: `context_overflow` table at `num_ctx` 4096, (prompt, answer) tokens — `(None, None) → False`,
-    `(4094, 0) → False`, `(4095, 0) → True`, `(4095, None) → True`, `(4000, 50) → False`, `(4000, 200) → True`. `generate` with `num_ctx` below the fake's word count logs a warning (`caplog`); with a
-    large `num_ctx` it doesn't.
+    `(4094, 0) → False`, `(4095, 0) → True`, `(4095, None) → True`, `(4000, 50) → False`, `(4000, 200) → True`.
+    `generate` with `num_ctx` below the fake's word count logs a warning (`caplog`); with a large `num_ctx` it
+    doesn't.
   - **Warm-up**: `warm_up` then `generate` on one fake: calls are embed with `input=[]` for the embedding model, chat
     with `messages=[]` for the generator, then the timed chat; the warm-up chat's `num_ctx` equals the timed chat's.
 - `test_prompts.py`:
-  - `RELEASED = {"v1": "<sha256>"}`; asserts `{p.stem: sha256(p.read_bytes()) for p in PROMPTS_DIR.glob("*.toml")}
-    == RELEASED`. One assertion catches an edited, deleted or unpinned version.
+  - `RELEASED = {"v1": "<sha256>"}`: the SHA-256 of `json.dumps(render(v, *SAMPLE), sort_keys=True)` for a fixed
+    sample (2 passages, braces); asserts `{v: rendered_sha(v) for v in prompt_versions()} == RELEASED`. One assertion
+    catches an edited, deleted or unpinned version, and a change in `render` itself (separator, rank numbering,
+    roles), which a hash of the file would miss.
   - Every released version has exactly the keys `system`, `passage`, `user` and renders with sample data.
 
 **Integration** (`tests/integration`, `rag_eval_test` + fixture, `FakeOllama`):

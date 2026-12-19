@@ -1,15 +1,25 @@
-"""Released RAG prompt versions are frozen: a new wording is a new file, never an edit."""
+"""Released RAG prompt versions are frozen: a new wording is a new file, never an edit.
+
+The pin is on what `render` sends, not on the file: it also catches a change in the code that assembles the messages
+(passage separator, rank numbering, roles). When it fails, `test_render_v1` in test_generate.py says what changed.
+"""
 
 import hashlib
+import json
 import tomllib
 
-from rag_eval.pipeline import PROMPTS_DIR, render
+from rag_eval.pipeline import PROMPTS_DIR, prompt_versions, render
 
-RELEASED = {"v1": "9fbae6c9bed135fff2e6c7df3f762c2688c994dcdb833535c6ae8c49bbe9098a"}
+SAMPLE = ("Q {x}?", ["alpha }", "beta"])  # 2 passages: covers the separator; braces: covers str.format safety
+RELEASED = {"v1": "472e3c072d29149fd9d53dc0bbb4910c6ba34c61bf19d5434f80e6ae369fd2ea"}
+
+
+def rendered_sha(version: str) -> str:
+    return hashlib.sha256(json.dumps(render(version, *SAMPLE), sort_keys=True).encode()).hexdigest()
 
 
 def test_released_prompts_are_frozen():
-    assert {p.stem: hashlib.sha256(p.read_bytes()).hexdigest() for p in PROMPTS_DIR.glob("*.toml")} == RELEASED
+    assert {v: rendered_sha(v) for v in prompt_versions()} == RELEASED
 
 
 def test_released_prompts_render():
