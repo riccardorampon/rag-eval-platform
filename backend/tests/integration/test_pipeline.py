@@ -122,7 +122,10 @@ def test_resume_queries(session):
     ids = [4388, 3830, 3581, 2744]  # positions differ from ID order
     create_subset(session, "resume", ids)
     run, other = add_run(session, "resume"), add_run(session, "resume")
-    session.add_all([generated(run, 4388, answer=""), result(run, 3830)] + [generated(other, i) for i in ids])
+    # Run A: 4388 generated (empty answer), 3830 and 2744 retrieved only, 3581 untouched.
+    session.add_all([generated(run, 4388, answer=""), result(run, 3830), result(run, 2744)])
+    # The other run: 4388 retrieved only (A generated it), the rest generated. None of it may leak into A's queries.
+    session.add_all([result(other, 4388)] + [generated(other, i) for i in ids[1:]])
     session.flush()
 
     to_retrieve = (
@@ -142,5 +145,5 @@ def test_resume_queries(session):
         .where(RunResult.run_id == run.id, RunResult.answer.is_(None))
         .order_by(SubsetQuestion.position)
     )
-    assert list(session.scalars(to_retrieve)) == [3581, 2744]
-    assert list(session.scalars(to_generate)) == [3830]
+    assert list(session.scalars(to_retrieve)) == [3581]
+    assert list(session.scalars(to_generate)) == [3830, 2744]  # position order, not ID order
