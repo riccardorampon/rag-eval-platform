@@ -1,11 +1,14 @@
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import pytest
 from fake_ollama import FakeOllama
-from sqlalchemy import select
+from sqlalchemy import exists, select
+from sqlalchemy.exc import IntegrityError
 
+from rag_eval.data import create_subset
 from rag_eval.embeddings import embed_corpus, embed_query, search
-from rag_eval.models import Passage, Question
+from rag_eval.llm import Timings
+from rag_eval.models import Passage, Question, Run, RunResult, Subset, SubsetQuestion
 from rag_eval.pipeline import RunConfig, answer, passage_texts, retrieve
 
 CONFIG = RunConfig("bge-m3", 5, "qwen3.5:4b", "v1", 4096)
@@ -53,3 +56,91 @@ def test_answer_end_to_end(session, fake):
     u = g.messages[1]["content"]
     assert u.index(f"[1] {r.texts[0]}") < u.index("[2] ")
     assert g.answer == "fake answer"
+
+
+def subset_id(session, name: str) -> int:
+    sid = session.scalar(select(Subset.id).where(Subset.name == name))
+    assert sid is not None
+    return sid
+
+
+def add_run(session, name: str = "fixture") -> Run:
+    run = Run(subset_id=subset_id(session, name), **asdict(CONFIG))
+    session.add(run)
+    session.flush()
+    return run
+
+
+def test_result_row_filled_in_two_stages(session, fake):
+    r, g = answer(session, fake, CONFIG, q2565(session))
+    run = add_run(session)
+    row = RunResult(
+        run_id=run.id,
+        question_id=2565,
+        passage_ids=[h.passage_id for h in r.hits],
+        scores=[h.score for h in r.hits],
+        embed_timings=asdict(r.embed_timings),
+        search_ms=r.search_ms,
+    )
+    session.add(row)
+    session.flush()  # passes the all-or-none check only if None became SQL NULL
+    row.messages, row.answer, row.gen_timings = g.messages, g.answer, asdict(g.timings)
+    session.flush()
+    session.expire_all()
+    row = session.get(RunResult, (run.id, 2565))
+    assert row is not None
+    assert Timings(**row.gen_timings) == g.timings  # type: ignore[arg-type]
+    assert Timings(**row.embed_timings) == r.embed_timings
+    assert r.embed_timings.eval_ms is None  # None fields survive the round trip
+    assert row.messages == g.messages
+    assert row.passage_ids == [h.passage_id for h in r.hits]
+    assert row.scores == [h.score for h in r.hits]
+
+
+def result(run: Run, question_id: int, **kw) -> RunResult:
+    base = {"passage_ids": [1], "scores": [0.5], "embed_timings": {}, "search_ms": 1.0}
+    return RunResult(run_id=run.id, question_id=question_id, **(base | kw))
+
+
+def generated(run: Run, question_id: int, answer: str = "a") -> RunResult:
+    return result(run, question_id, messages=[{"role": "user", "content": "q"}], answer=answer, gen_timings={})
+
+
+def test_arrays_of_different_length_rejected(session):
+    session.add(result(add_run(session), 2565, passage_ids=[1, 2], scores=[0.5]))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_partial_generation_rejected(session):
+    session.add(result(add_run(session), 2565, answer="x", messages=[{"role": "user", "content": "q"}]))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_resume_queries(session):
+    ids = [4388, 3830, 3581, 2744]  # positions differ from ID order
+    create_subset(session, "resume", ids)
+    run, other = add_run(session, "resume"), add_run(session, "resume")
+    session.add_all([generated(run, 4388, answer=""), result(run, 3830)] + [generated(other, i) for i in ids])
+    session.flush()
+
+    to_retrieve = (
+        select(SubsetQuestion.question_id)
+        .where(
+            SubsetQuestion.subset_id == run.subset_id,
+            ~exists().where(RunResult.run_id == run.id, RunResult.question_id == SubsetQuestion.question_id),
+        )
+        .order_by(SubsetQuestion.position)
+    )
+    to_generate = (
+        select(RunResult.question_id)
+        .join(
+            SubsetQuestion,
+            (SubsetQuestion.subset_id == run.subset_id) & (SubsetQuestion.question_id == RunResult.question_id),
+        )
+        .where(RunResult.run_id == run.id, RunResult.answer.is_(None))
+        .order_by(SubsetQuestion.position)
+    )
+    assert list(session.scalars(to_retrieve)) == [3581, 2744]
+    assert list(session.scalars(to_generate)) == [3830]

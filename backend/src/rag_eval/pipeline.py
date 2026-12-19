@@ -91,7 +91,7 @@ class Retrieval:
 
 def passage_texts(session: Session, ids: list[int]) -> list[str]:
     """Texts in the order of `ids`; KeyError on an ID with no passage."""
-    found = dict(session.execute(select(Passage.id, Passage.text).where(Passage.id.in_(ids))).tuples().all())
+    found = {pid: text for pid, text in session.execute(select(Passage.id, Passage.text).where(Passage.id.in_(ids)))}
     return [found[i] for i in ids]
 
 

@@ -1,8 +1,9 @@
 from datetime import datetime
+from typing import Any
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Text, UniqueConstraint, func
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, Double, ForeignKey, Text, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -49,3 +50,46 @@ class SubsetQuestion(Base):
     subset_id: Mapped[int] = mapped_column(ForeignKey("subsets.id"), primary_key=True)
     position: Mapped[int] = mapped_column(primary_key=True)
     question_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("questions.id"))
+
+
+class Run(Base):
+    """A fixed config (pipeline.RunConfig, same field names) applied to a subset. Status lives on B4's job row."""
+
+    __tablename__ = "runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subset_id: Mapped[int] = mapped_column(ForeignKey("subsets.id"))
+    embedding_model: Mapped[str] = mapped_column(Text)
+    k: Mapped[int]
+    generator: Mapped[str] = mapped_column(Text)
+    prompt_version: Mapped[str] = mapped_column(Text)
+    num_ctx: Mapped[int]
+    temperature: Mapped[float] = mapped_column(Double)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RunResult(Base):
+    """One row per (run, question): the retrieve stage inserts it, the generate stage sets the three nullable fields.
+
+    Retrieval done = row exists; generation done = answer IS NOT NULL. Timings are `asdict(llm.Timings)`.
+    """
+
+    __tablename__ = "run_results"
+    __table_args__ = (
+        CheckConstraint("cardinality(passage_ids) = cardinality(scores)", name="run_results_arrays_same_length"),
+        CheckConstraint(
+            "(answer IS NULL) = (messages IS NULL) AND (answer IS NULL) = (gen_timings IS NULL)",
+            name="run_results_generation_all_or_none",
+        ),
+    )
+
+    run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"), primary_key=True)
+    question_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("questions.id"), primary_key=True)
+    passage_ids: Mapped[list[int]] = mapped_column(ARRAY(BigInteger))  # index = rank - 1
+    scores: Mapped[list[float]] = mapped_column(ARRAY(Double))
+    embed_timings: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    search_ms: Mapped[float] = mapped_column(Double)
+    # none_as_null: Python None must be SQL NULL, not JSON null, or the all-or-none check fails.
+    messages: Mapped[list[dict[str, str]] | None] = mapped_column(JSONB(none_as_null=True))
+    answer: Mapped[str | None] = mapped_column(Text)
+    gen_timings: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
