@@ -107,8 +107,10 @@ B4 runs the stages over a subset and writes the tables. B5 and B6 read what B3 s
    - Rejected: one joined string (a format that was never sent). Neither form is the token sequence after Ollama's
      chat template; the template is fixed by the stored model name.
 6. **Context overflow.**
-   - **Chosen: record counts only; one rule, `context_overflow(prompt_eval_count, num_ctx)`**, true when
-     `prompt_eval_count >= num_ctx - 1`. `generate` logs a warning. Not a failure category.
+   - **Chosen: record counts only; one rule, `context_overflow(timings, num_ctx)`**, true when
+     `prompt_eval_count + eval_count >= num_ctx - 1`: the prompt was cut (Ollama reports `num_ctx - 1`), or prompt +
+     answer ran past the window (Ollama drops the start mid-answer, measured with `llama3.2` at `num_ctx` 256: 229 +
+     505 tokens, `done_reason` still `"stop"`). `generate` logs a warning. Not a failure category.
    - Rejected: failing the question (the generate stage could never finish, and a config with a too-small `num_ctx`
      would hide its worst questions). A stored boolean (duplicate of the counts). Counting tokens before sending (no
      tokenizer in the chat API).
@@ -231,7 +233,7 @@ def retrieve(session, client, config: RunConfig, question: str) -> Retrieval
 def generate(client, config: RunConfig, question: str, passages: list[str]) -> Generation
 def answer(session, client, config: RunConfig, question: str) -> tuple[Retrieval, Generation]
 def warm_up(client, config: RunConfig) -> None
-def context_overflow(prompt_eval_count: int | None, num_ctx: int) -> bool
+def context_overflow(t: llm.Timings, num_ctx: int) -> bool
 def main() -> None
 ```
 
@@ -259,12 +261,12 @@ def main() -> None
   1. `messages = render(config.prompt_version, question, passages)`;
   2. `text, timings = llm.chat(client, config.generator, messages, num_ctx=config.num_ctx,
      temperature=config.temperature)`;
-  3. if `context_overflow(timings.prompt_eval_count, config.num_ctx)`: `log.warning(...)` with both numbers;
+  3. if `context_overflow(timings, config.num_ctx)`: `log.warning(...)` with the counts and `num_ctx`;
   4. returns `Generation(messages, text, timings)`.
 - **`answer`**: `r = retrieve(...)`, `g = generate(client, config, question, r.texts)`, returns `(r, g)`. No warm-up.
 - **`warm_up`**: `llm.warm_up_embedding(client, config.embedding_model)`, then
   `llm.warm_up_chat(client, config.generator, config.num_ctx)`.
-- **`context_overflow`**: `prompt_eval_count is not None and prompt_eval_count >= num_ctx - 1`. The single definition
+- **`context_overflow`**: `(t.prompt_eval_count or 0) + (t.eval_count or 0) >= num_ctx - 1`. The single definition
   B5 and the UI use; nobody copies the threshold.
 - **Storing results (for B4, not called in B3 code)**: `embed_timings=r.embed_timings`,
   `gen_timings=g.timings`, `messages=g.messages`, `passage_ids=[h.passage_id for h in r.hits]`,
@@ -303,8 +305,8 @@ def main() -> None
     it returns `["v1", "v2", "v10"]`.
   - `generate`: one `chat` call with `model=config.generator`, `messages == render(...)`, options from the config;
     returns the fake's reply, the same messages, and Timings with `prompt_eval_count` = words of the messages.
-  - **Overflow**: `context_overflow` table — `(None, 4096) → False`, `(4094, 4096) → False`, `(4095, 4096) → True`,
-    `(5000, 4096) → True`. `generate` with `num_ctx` below the fake's word count logs a warning (`caplog`); with a
+  - **Overflow**: `context_overflow` table at `num_ctx` 4096, (prompt, answer) tokens — `(None, None) → False`,
+    `(4094, 0) → False`, `(4095, 0) → True`, `(4095, None) → True`, `(4000, 50) → False`, `(4000, 200) → True`. `generate` with `num_ctx` below the fake's word count logs a warning (`caplog`); with a
     large `num_ctx` it doesn't.
   - **Warm-up**: `warm_up` then `generate` on one fake: calls are embed with `input=[]` for the embedding model, chat
     with `messages=[]` for the generator, then the timed chat; the warm-up chat's `num_ctx` equals the timed chat's.

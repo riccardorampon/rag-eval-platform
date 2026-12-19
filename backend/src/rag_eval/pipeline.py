@@ -59,19 +59,24 @@ class Generation:
     timings: llm.Timings
 
 
-def context_overflow(prompt_eval_count: int | None, num_ctx: int) -> bool:
-    """Ollama cuts an over-long prompt from the front and reports num_ctx - 1. The one definition: never copy it."""
-    return prompt_eval_count is not None and prompt_eval_count >= num_ctx - 1
+def context_overflow(t: llm.Timings, num_ctx: int) -> bool:
+    """The model saw an incomplete context. The one definition: never copy it.
+
+    Either the prompt was cut from the front (Ollama then reports num_ctx - 1 prompt tokens), or prompt + answer ran
+    past the window (Ollama drops the start mid-answer and still reports done_reason "stop").
+    """
+    return (t.prompt_eval_count or 0) + (t.eval_count or 0) >= num_ctx - 1
 
 
 def generate(client: llm.Client, config: RunConfig, question: str, passages: list[str]) -> Generation:
     """No DB, no warm-up: callers warm up with `warm_up`."""
     messages = render(config.prompt_version, question, passages)
     text, timings = llm.chat(client, config.generator, messages, num_ctx=config.num_ctx, temperature=config.temperature)
-    if context_overflow(timings.prompt_eval_count, config.num_ctx):
+    if context_overflow(timings, config.num_ctx):
         log.warning(
-            "context overflow: prompt_eval_count %s at num_ctx %d, prompt cut from the front",
+            "context overflow: %s prompt + %s answer tokens at num_ctx %d, the model lost the start of its context",
             timings.prompt_eval_count,
+            timings.eval_count,
             config.num_ctx,
         )
     return Generation(messages, text, timings)
@@ -163,8 +168,8 @@ def main() -> None:
         f" (prompt {t.prompt_eval_count} tok {t.prompt_eval_ms} ms, eval {t.eval_count} tok {t.eval_ms} ms)"
         f" | load embed {e.load_ms} ms, gen {t.load_ms} ms"
     )
-    if context_overflow(t.prompt_eval_count, config.num_ctx):
-        print(f"⚠ context overflow ({t.prompt_eval_count}/{config.num_ctx})")
+    if context_overflow(t, config.num_ctx):
+        print(f"⚠ context overflow ({t.prompt_eval_count} + {t.eval_count} tokens, num_ctx {config.num_ctx})")
 
 
 if __name__ == "__main__":

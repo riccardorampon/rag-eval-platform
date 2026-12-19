@@ -8,6 +8,7 @@ import pytest
 from fake_ollama import FakeOllama
 
 from rag_eval import pipeline
+from rag_eval.llm import Timings
 from rag_eval.pipeline import (
     PROMPTS_DIR,
     RunConfig,
@@ -73,10 +74,19 @@ def test_generate_sends_rendered_prompt_with_config_options():
 
 
 @pytest.mark.parametrize(
-    ("count", "num_ctx", "expected"), [(None, 4096, False), (4094, 4096, False), (4095, 4096, True), (5000, 4096, True)]
+    ("prompt", "answer", "expected"),
+    [
+        (None, None, False),  # Ollama reported no counts
+        (4094, 0, False),
+        (4095, 0, True),  # prompt cut from the front: Ollama reports num_ctx - 1
+        (4095, None, True),
+        (4000, 50, False),
+        (4000, 200, True),  # prompt fits, answer runs past the window
+    ],
 )
-def test_context_overflow_threshold(count, num_ctx, expected):
-    assert context_overflow(count, num_ctx) is expected
+def test_context_overflow_threshold(prompt, answer, expected):
+    t = Timings(1.0, None, None, None, prompt, None, answer)
+    assert context_overflow(t, 4096) is expected
 
 
 def test_generate_warns_on_overflow(caplog):
