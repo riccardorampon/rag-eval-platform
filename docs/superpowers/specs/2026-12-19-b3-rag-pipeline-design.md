@@ -114,7 +114,8 @@ B4 runs the stages over a subset and writes the tables. B5 and B6 read what B3 s
      tokenizer in the chat API).
 7. **Timings.**
    - **Chosen: each `Timings` stored whole as JSONB (`embed_timings`, `gen_timings`) plus a `search_ms` float.**
-     `asdict()` writes, `Timings(**json)` reads. Tokens/s stays derived (B5).
+     A `TimingsJSON` column type does `asdict()` on write and `Timings(**json)` on read, so the columns are typed
+     `Timings`. Tokens/s stays derived (B5).
    - Rejected: about ten flat columns (mapping code both ways, and a new `Timings` field silently not stored).
 8. **Warm-up.**
    - **Chosen: one `warm_up(client, config)` that warms both models**, called by the callers (B4 before each timed
@@ -265,9 +266,9 @@ def main() -> None
   `llm.warm_up_chat(client, config.generator, config.num_ctx)`.
 - **`context_overflow`**: `prompt_eval_count is not None and prompt_eval_count >= num_ctx - 1`. The single definition
   B5 and the UI use; nobody copies the threshold.
-- **Storing results (for B4, not called in B3 code)**: `embed_timings=asdict(r.embed_timings)`,
-  `gen_timings=asdict(g.timings)`, `messages=g.messages`, `passage_ids=[h.passage_id for h in r.hits]`,
-  `scores=[h.score for h in r.hits]`. Reading back: `llm.Timings(**row.gen_timings)`.
+- **Storing results (for B4, not called in B3 code)**: `embed_timings=r.embed_timings`,
+  `gen_timings=g.timings`, `messages=g.messages`, `passage_ids=[h.passage_id for h in r.hits]`,
+  `scores=[h.score for h in r.hits]`. Reading back: `row.gen_timings` is a `llm.Timings`.
 - **Errors**: Ollama and DB errors propagate. No retries.
 - **CLI** `python -m rag_eval.pipeline QUESTION_ID --embed M --k N --gen M --prompt V [--num-ctx 4096]`:
   1. `logging.basicConfig(level=INFO)`, `Session(engine)`, `client = llm.connect()`, build `RunConfig`;
@@ -321,7 +322,7 @@ def main() -> None
   - `passage_texts` returns texts in the order of the IDs given (not ID order) and raises `KeyError` on an unknown ID.
   - `answer` end to end: the user message's first passage is the rank-1 text; the answer is the fake's reply.
   - **Tables**: insert a `Run` (fixture subset) and a `RunResult` from `answer`'s output with only retrieval fields,
-    then complete it with the generation fields; reload and check `Timings(**gen_timings)` equals the original and
+    then complete it with the generation fields; reload and check `gen_timings` equals the original `Timings` and
     `messages` round-trips.
   - **Constraints**: arrays of different lengths are rejected; an `answer` without `gen_timings` is rejected.
   - **Resume shape**: with two subset questions retrieved and one generated, the two resume queries of §5.2 return

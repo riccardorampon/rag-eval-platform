@@ -3,7 +3,7 @@ from dataclasses import asdict, replace
 import pytest
 from fake_ollama import FakeOllama
 from sqlalchemy import exists, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, StatementError
 
 from rag_eval.data import create_subset
 from rag_eval.embeddings import embed_corpus, embed_query, search
@@ -79,31 +79,34 @@ def test_result_row_filled_in_two_stages(session, fake):
         question_id=2565,
         passage_ids=[h.passage_id for h in r.hits],
         scores=[h.score for h in r.hits],
-        embed_timings=asdict(r.embed_timings),
+        embed_timings=r.embed_timings,
         search_ms=r.search_ms,
     )
     session.add(row)
     session.flush()  # passes the all-or-none check only if None became SQL NULL
-    row.messages, row.answer, row.gen_timings = g.messages, g.answer, asdict(g.timings)
+    row.messages, row.answer, row.gen_timings = g.messages, g.answer, g.timings
     session.flush()
     session.expire_all()
     row = session.get(RunResult, (run.id, 2565))
     assert row is not None
-    assert Timings(**row.gen_timings) == g.timings  # type: ignore[arg-type]
-    assert Timings(**row.embed_timings) == r.embed_timings
+    assert row.gen_timings == g.timings
+    assert row.embed_timings == r.embed_timings
     assert r.embed_timings.eval_ms is None  # None fields survive the round trip
     assert row.messages == g.messages
     assert row.passage_ids == [h.passage_id for h in r.hits]
     assert row.scores == [h.score for h in r.hits]
 
 
+TIMINGS = Timings(1.0, None, None, None, None, None, None)
+
+
 def result(run: Run, question_id: int, **kw) -> RunResult:
-    base = {"passage_ids": [1], "scores": [0.5], "embed_timings": {}, "search_ms": 1.0}
+    base = {"passage_ids": [1], "scores": [0.5], "embed_timings": TIMINGS, "search_ms": 1.0}
     return RunResult(run_id=run.id, question_id=question_id, **(base | kw))
 
 
 def generated(run: Run, question_id: int, answer: str = "a") -> RunResult:
-    return result(run, question_id, messages=[{"role": "user", "content": "q"}], answer=answer, gen_timings={})
+    return result(run, question_id, messages=[{"role": "user", "content": "q"}], answer=answer, gen_timings=TIMINGS)
 
 
 def test_arrays_of_different_length_rejected(session):
@@ -115,6 +118,12 @@ def test_arrays_of_different_length_rejected(session):
 def test_partial_generation_rejected(session):
     session.add(result(add_run(session), 2565, answer="x", messages=[{"role": "user", "content": "q"}]))
     with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_timings_column_rejects_a_plain_dict(session):
+    session.add(result(add_run(session), 2565, embed_timings={}))
+    with pytest.raises(StatementError, match="dataclass"):
         session.flush()
 
 

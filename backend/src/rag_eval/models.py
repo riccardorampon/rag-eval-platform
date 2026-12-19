@@ -1,14 +1,34 @@
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, Double, ForeignKey, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, Dialect, Double, ForeignKey, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.types import TypeDecorator
+
+from rag_eval.llm import Timings
 
 
 class Base(DeclarativeBase):
     pass
+
+
+class TimingsJSON(TypeDecorator[Timings]):
+    """`llm.Timings` stored as a JSONB object. Python None is SQL NULL, not JSON null.
+
+    Loading needs every `Timings` field in the stored object: give a new field a `= None` default.
+    """
+
+    impl = JSONB(none_as_null=True)
+    cache_ok = True
+
+    def process_bind_param(self, value: Timings | None, dialect: Dialect) -> dict[str, Any] | None:
+        return None if value is None else asdict(value)
+
+    def process_result_value(self, value: dict[str, Any] | None, dialect: Dialect) -> Timings | None:
+        return None if value is None else Timings(**value)
 
 
 class Passage(Base):
@@ -71,7 +91,7 @@ class Run(Base):
 class RunResult(Base):
     """One row per (run, question): the retrieve stage inserts it, the generate stage sets the three nullable fields.
 
-    Retrieval done = row exists; generation done = answer IS NOT NULL. Timings are `asdict(llm.Timings)`.
+    Retrieval done = row exists; generation done = answer IS NOT NULL.
     """
 
     __tablename__ = "run_results"
@@ -87,9 +107,9 @@ class RunResult(Base):
     question_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("questions.id"), primary_key=True)
     passage_ids: Mapped[list[int]] = mapped_column(ARRAY(BigInteger))  # index = rank - 1
     scores: Mapped[list[float]] = mapped_column(ARRAY(Double))
-    embed_timings: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    embed_timings: Mapped[Timings] = mapped_column(TimingsJSON)
     search_ms: Mapped[float] = mapped_column(Double)
-    # none_as_null: Python None must be SQL NULL, not JSON null, or the all-or-none check fails.
+    # None must be SQL NULL, not JSON null, or the all-or-none check fails (TimingsJSON does the same).
     messages: Mapped[list[dict[str, str]] | None] = mapped_column(JSONB(none_as_null=True))
     answer: Mapped[str | None] = mapped_column(Text)
-    gen_timings: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    gen_timings: Mapped[Timings | None] = mapped_column(TimingsJSON)
