@@ -61,6 +61,16 @@ tasks:
     cmds:
       - uv run python -m rag_eval.data fixture
 
+  data:embed:
+    desc: Embed the corpus with one embedding model, resumable (task data:embed MODEL=bge-m3)
+    dir: backend
+    requires:
+      vars: [MODEL]
+    cmds:
+      - task: db:up
+      - task: db:migrate
+      - uv run python -m rag_eval.embeddings {{.MODEL}}
+
   dev:
     desc: Run db, API, worker and Vite on the host with reload
     cmds:
