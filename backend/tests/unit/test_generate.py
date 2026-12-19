@@ -112,8 +112,8 @@ def test_warm_up_matches_timed_call():
     assert calls[1]["options"]["num_ctx"] == calls[2]["options"]["num_ctx"] == 4096
 
 
-@pytest.mark.parametrize("bad", [["--k", "0"], ["--k", "-1"], ["--num-ctx", "0"]])
-def test_cli_rejects_non_positive_ints(monkeypatch, bad):
+@pytest.mark.parametrize("bad", [["--k", "0"], ["--k", "-1"], ["--num-ctx", "0"], ["--prompt", "v999"]])
+def test_cli_rejects_bad_args(monkeypatch, bad):
     args = ["2565", "--embed", "bge-m3", "--k", "5", "--gen", "qwen3.5:4b", "--prompt", "v1", *bad]
     monkeypatch.setattr(sys, "argv", ["pipeline", *args])
     with pytest.raises(SystemExit) as exc:

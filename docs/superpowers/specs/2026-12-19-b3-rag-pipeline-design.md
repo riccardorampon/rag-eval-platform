@@ -274,7 +274,8 @@ def main() -> None
   `scores=[h.score for h in r.hits]`. Reading back: `row.gen_timings` is a `llm.Timings`.
 - **Errors**: Ollama and DB errors propagate. No retries.
 - **CLI** `python -m rag_eval.pipeline QUESTION_ID --embed M --k N --gen M --prompt V [--num-ctx 4096]`:
-  1. `logging.basicConfig(level=INFO)`, `Session(engine)`, `client = llm.connect()`, build `RunConfig`;
+  1. argparse checks `--prompt` against `prompt_versions()` (`choices`) and `--k`/`--num-ctx` >= 1, before any DB
+     or model call; `logging.basicConfig(level=INFO)`, `Session(engine)`, `client = llm.connect()`, build `RunConfig`;
   2. load the `Question` (exit with a message if missing);
   3. **embedding guard**: `embeddings.missing_count(session, config.embedding_model)` (passages with no row for the
      model, the same query `embed_corpus` counts with; B4's ensure-embeddings stage reuses it); if not 0, exit

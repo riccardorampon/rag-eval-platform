@@ -134,7 +134,7 @@ def main() -> None:
     parser.add_argument("--embed", required=True, help="embedding model, e.g. bge-m3")
     parser.add_argument("--k", required=True, type=positive)
     parser.add_argument("--gen", required=True, help="generator model, e.g. qwen3.5:4b")
-    parser.add_argument("--prompt", required=True, help="RAG prompt version, e.g. v1")
+    parser.add_argument("--prompt", required=True, choices=prompt_versions(), help="RAG prompt version")
     parser.add_argument("--num-ctx", type=positive, default=4096)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
