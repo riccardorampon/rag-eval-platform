@@ -13,7 +13,7 @@ from rag_eval.embeddings import embed_corpus
 from rag_eval.jobs import enqueue_run, run_once
 from rag_eval.models import Question, Run, RunResult, Score, ScoringPass
 from rag_eval.pipeline import RunConfig
-from rag_eval.scoring import Percentiles, pass_summary, report, run_summary, score_run
+from rag_eval.scoring import IncompleteRun, Percentiles, pass_summary, report, run_summary, score_run
 
 CONFIG = RunConfig("bge-m3", 3, "llama3.2", "v1", 4096)
 
@@ -39,7 +39,7 @@ def test_score_run_writes_pass(session):
     p = score_run(session, run)
     assert p.run_id == run.id
     scores = rows(session, p.id)
-    assert len(scores) == 80
+    assert len(scores) == 10 * 8  # questions × (4 metrics × cutoffs 1, 3)
     assert {s.metric for s in scores} == {f"{m}@{c}" for m in ("hit", "mrr", "precision", "recall") for c in (1, 3)}
     assert all(s.details is None for s in scores)
     results = {r.question_id: r for r in session.scalars(select(RunResult).where(RunResult.run_id == run.id))}
@@ -81,7 +81,7 @@ def test_refuses_unanswered_run(session):
     rr.answer = rr.messages = rr.gen_timings = None
     session.flush()
     before = passes(session)
-    with pytest.raises(ValueError, match="1 questions not answered"):
+    with pytest.raises(IncompleteRun, match="1 questions not answered"):
         score_run(session, run)
     assert passes(session) == before
 
@@ -91,7 +91,7 @@ def test_refuses_unretrieved_run(session):
     embed_corpus(session, fake, "bge-m3")
     run = enqueue_run(session, fake, "fixture", CONFIG).run
     before = passes(session)
-    with pytest.raises(ValueError, match="10 questions not retrieved"):
+    with pytest.raises(IncompleteRun, match="10 questions not retrieved"):
         score_run(session, run)
     assert passes(session) == before
 
@@ -105,13 +105,15 @@ def by_metric(session, pass_id: int) -> dict[str, list[Score]]:
 
 def test_pass_summary(session):
     p = score_run(session, finished(session))
-    s = pass_summary(session, p.id)
+    ps = pass_summary(session, p.id)
+    assert ps.scored == 10
+    s = ps.metrics
     assert [m.metric for m in s] == [f"{m}@{c}" for m in ("hit", "mrr", "precision", "recall") for c in (1, 3)]
     grouped = by_metric(session, p.id)
     for m in s:
         assert (m.scored, m.unscored) == (10, 0)
         assert m.mean == approx(fmean(r.value for r in grouped[m.metric] if r.value is not None))
-    maxes = {m.metric: m.max for m in s}
+    maxes = {m.metric: m.ceiling for m in s}
     assert maxes["precision@1"] == 1.0
     assert maxes["precision@3"] == approx(0.63333333)
     assert maxes["recall@1"] == approx(0.65333333)
@@ -122,15 +124,15 @@ def test_pass_summary(session):
 def test_pass_summary_reads_one_pass(session):
     run = finished(session)
     for p in (score_run(session, run), score_run(session, run)):
-        assert all(m.scored == 10 for m in pass_summary(session, p.id))
+        assert all(m.scored == 10 for m in pass_summary(session, p.id).metrics)
 
 
 def test_pass_summary_k_outside_cutoffs(session):
     p = score_run(session, finished(session, k=2))
-    s = {m.metric: m for m in pass_summary(session, p.id)}
+    s = {m.metric: m for m in pass_summary(session, p.id).metrics}
     assert list(s) == [f"{m}@{c}" for m in ("hit", "mrr", "precision", "recall") for c in (1, 2)]
-    assert s["precision@2"].max == approx(0.75)
-    assert s["recall@2"].max == approx(0.8066667)
+    assert s["precision@2"].ceiling == approx(0.75)
+    assert s["recall@2"].ceiling == approx(0.8066667)
 
 
 def test_unscored_rows(session):
@@ -145,13 +147,34 @@ def test_unscored_rows(session):
     nulled.value = None
     session.flush()
 
-    s = {m.metric: m for m in pass_summary(session, p.id)}
+    s = {m.metric: m for m in pass_summary(session, p.id).metrics}
     assert list(s)[-1] == "x"
-    assert (s["x"].scored, s["x"].unscored, s["x"].max) == (9, 1, None)
+    assert (s["x"].scored, s["x"].unscored, s["x"].ceiling) == (9, 1, None)
     assert s["x"].mean == approx(fmean(values))
     assert (s["recall@3"].scored, s["recall@3"].unscored) == (9, 1)
     others = [session.get_one(Question, q) for q in qids if q != nulled.question_id]
-    assert s["recall@3"].max == approx(fmean(metrics.recall_max(len(q.relevant_passage_ids), 3) for q in others))
+    assert s["recall@3"].ceiling == approx(fmean(metrics.recall_max(len(q.relevant_passage_ids), 3) for q in others))
+    assert pass_summary(session, p.id).scored == 10  # each question still has a valued row
+
+
+def test_pass_summary_scored_skips_question_with_no_value(session):
+    p = score_run(session, finished(session))
+    first = rows(session, p.id)[0].question_id
+    for s in rows(session, p.id):
+        if s.question_id == first:
+            s.value = None
+    session.flush()
+    assert pass_summary(session, p.id).scored == 9
+
+
+def test_score_run_names_question_with_broken_data(session):
+    run = finished(session)
+    rr = results(session, run)[0]
+    session.get_one(Question, rr.question_id).relevant_passage_ids = []
+    session.flush()
+    with pytest.raises(ValueError, match="relevant is empty") as e:
+        score_run(session, run)
+    assert e.value.__notes__ == [f"run {run.id}, question {rr.question_id}"]
 
 
 def results(session, run: Run) -> list[RunResult]:
@@ -209,7 +232,7 @@ def test_report(session):
     text = report(session, p)
     ls = lines(text)
     run_line = next(t for t in ls if t[:2] == ["run", str(run.id)])
-    for token in ("fixture", "bge-m3:latest", "k=3", "llama3.2:latest", "v1", "4096"):
+    for token in ("fixture", "bge-m3:latest", "k=3", "llama3.2:latest", "v1", "4096", "temp", "0"):
         assert token in run_line
     pass_line = " ".join(next(t for t in ls if t[:2] == ["pass", str(p.id)]))
     for part in ("scored 10/10", "answered 10", "overflow 0"):

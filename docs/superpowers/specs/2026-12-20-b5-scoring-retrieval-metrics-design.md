@@ -228,6 +228,9 @@ def precision(ranked, relevant, c) -> float
 def recall(ranked, relevant, c) -> float
 def precision_max(n_relevant: int, c: int) -> float     # min(c, n) / c
 def recall_max(n_relevant: int, c: int) -> float        # min(c, n) / n
+RETRIEVAL = {"hit": hit, "mrr": mrr, "precision": precision, "recall": recall}  # keys are stored names
+CEILINGS = {"precision": precision_max, "recall": recall_max}
+def retrieval_names(k) -> dict[str, tuple[str, int]]           # {"hit@1": ("hit", 1), …} for every cutoff
 def retrieval_scores(ranked, relevant, k) -> dict[str, float]   # {"hit@1": …, "mrr@1": …, …} for every cutoff
 def percentile(values: Sequence[float], p: float) -> float | None
 def tokens_per_s(timings: Iterable[Timings]) -> float | None
@@ -246,8 +249,11 @@ With `top = ranked[:c]` and `R = set(relevant)`:
   when `c < 1` or `n_relevant < 1`. None of these occurs in today's data; the error names the broken input.
 - **`cutoffs`**: k = 1 → `[1]`; 2 → `[1, 2]`; 3 → `[1, 3]`; 5 → `[1, 3, 5]`; 7 → `[1, 3, 5, 7]`; 10 →
   `[1, 3, 5, 10]`; 20 → `[1, 3, 5, 10, 20]`. Raises `ValueError` for k < 1.
-- **`retrieval_scores`**: names `f"{metric}@{c}"`, ordered hit, mrr, precision, recall, each by cutoff. This is the one
-  place the names are made.
+- **`retrieval_names`**: names `f"{metric}@{c}"` for every `RETRIEVAL` key and every cutoff of k, ordered hit, mrr,
+  precision, recall, each by cutoff, mapped to `(metric, c)`. This is the one place the names are made: readers
+  generate the expected names from `run.k` and look them up, never parse stored strings. Stored names are the
+  `RETRIEVAL` keys, not function names: renaming a function changes nothing in the database.
+- **`retrieval_scores`**: `RETRIEVAL[metric](ranked, relevant, c)` for every entry of `retrieval_names(k)`.
 - **`percentile`**: `p` in [0, 1] (else `ValueError`); empty → `None`; sorts a copy; `h = (len − 1) · p`,
   `lo = floor(h)`, result `v[lo] + (h − lo) · (v[lo + 1] − v[lo])` (no `lo + 1` read when `h` is whole).
 - **`tokens_per_s`**: over the timings whose `eval_ms` is set and > 0 and `eval_count` is set:
@@ -256,13 +262,20 @@ With `top = ranked[:c]` and `R = set(relevant)`:
 ### 5.4 `rag_eval/scoring.py`
 
 ```python
+class IncompleteRun(Exception): ...   # score_run refuses a run with questions left to retrieve or answer
+
 @dataclass(frozen=True)
 class MetricSummary:
     metric: str             # "recall@5"
     mean: float | None      # statistics.fmean over non-null values; None if none
     scored: int             # rows with a value
     unscored: int           # rows with value NULL (B6)
-    max: float | None       # precision@c / recall@c: mean ceiling over the scored questions; else None
+    ceiling: float | None   # precision@c / recall@c: mean ceiling over the scored questions; else None
+
+@dataclass(frozen=True)
+class PassSummary:
+    scored: int                    # questions with at least one valued row
+    metrics: list[MetricSummary]   # retrieval names in `retrieval_names` order, then others alphabetically
 
 @dataclass(frozen=True)
 class Percentiles:
@@ -279,34 +292,38 @@ class RunSummary:
     tokens_per_s: float | None
 
 def score_run(session, run: Run) -> ScoringPass
-def pass_summary(session, pass_id: int) -> list[MetricSummary]
+def pass_summary(session, pass_id: int) -> PassSummary
 def run_summary(session, run: Run) -> RunSummary
 def report(session, scoring_pass: ScoringPass) -> str
 def main() -> None
 ```
 
-- **`score_run`**: raises `ValueError` when `jobs.to_retrieve(session, run)` is non-empty ("run N is not complete:
+- **`score_run`**: raises `IncompleteRun` when `jobs.to_retrieve(session, run)` is non-empty ("run N is not complete:
   M questions not retrieved") or `jobs.to_generate(session, run)` is non-empty ("… M questions not answered"),
   writing nothing. Otherwise adds a `ScoringPass(run_id=run.id)`, loads the run's `run_results` joined to
   `questions.relevant_passage_ids`, and adds one `Score` per (question, name) from
-  `metrics.retrieval_scores(row.passage_ids, relevant, run.k)`, `details=None`; flushes and returns the pass. **The
+  `metrics.retrieval_scores(row.passage_ids, relevant, run.k)`, `details=None`; flushes and returns the pass. A metric
+  guard's `ValueError` (broken stored data) propagates with a note naming the run and question. **The
   caller owns the transaction** (as `enqueue_run`): the CLI wraps it in `session.begin()`, so a pass is written whole
   or not at all. It reads `runs`, `run_results`, `questions` and never modifies them.
-- **`pass_summary`**: loads the pass's rows with each question's relevant count, groups by metric. Order: B5's names in
-  `retrieval_scores` order (prefix hit, mrr, precision, recall; then cutoff); any other name (B6) after them,
-  alphabetically. `max` uses `metrics.precision_max` / `recall_max` with the cutoff parsed from the name
-  (`name.partition("@")`), averaged over the questions whose value is non-null.
-- **`run_summary`**: loads the run's `run_results` (works on an incomplete run too: `answered` says how far it got;
+- **`pass_summary`**: reads the run's `k`, then loads the pass's rows with each question's relevant count in one query,
+  groups by metric and counts the questions with at least one valued row (`PassSummary.scored`). Order: the names of
+  `metrics.retrieval_names(k)` in its order; any other name (B6) after them, alphabetically. `ceiling` uses
+  `metrics.CEILINGS` with the `(metric, c)` that `retrieval_names` maps the name to, averaged over the questions whose
+  value is non-null; `None` for names outside it.
+- **`run_summary`**: loads only the timing columns of the run's `run_results` (`messages` holds every full prompt;
+  works on an incomplete run too: `answered` says how far it got;
   only scoring requires completeness). Per component, the per-question values with `None` dropped, then
   `metrics.percentile(values, 0.5)` and `(values, 0.95)`; `total` only for rows with `gen_timings`. `tokens_per_s` =
   `metrics.tokens_per_s` over the rows' `gen_timings`. `overflow` uses `pipeline.context_overflow` (never a copy of
   the threshold).
 - **`report`**: the text `task rescore` prints, built from `pass_summary` and `run_summary` (shape below; the numbers
-  are invented). Retrieval metrics are a table with one column per cutoff; a "max" row under precision and recall.
-  Metrics whose name has no `@` (none in B5) would print one per line below it.
+  are invented). Retrieval metrics are a table with one column per cutoff of `run.k`, each cell looked up by name; a
+  "max" row (the `ceiling` field) under precision and recall. Metrics outside `retrieval_names(run.k)` (none in B5)
+  print one per line below it.
 
   ```
-  run 1  dev-20  bge-m3:latest  k=5  qwen3.5:4b  prompt v1  ctx 4096
+  run 1  dev-20  bge-m3:latest  k=5  qwen3.5:4b  prompt v1  ctx 4096  temp 0
   pass 3  scored 20/20 questions  answered 20  overflow 0
 
   retrieval        @1     @3     @5
@@ -326,13 +343,13 @@ def main() -> None
   total           1770    2630
   tokens/s        98.2   (Σ eval tokens / Σ eval time)
   ```
-  "scored X/Y" is the number of questions with at least one scored row over `RunSummary.questions`.
+  "scored X/Y" is `PassSummary.scored` over `RunSummary.questions`.
 - **CLI** `python -m rag_eval.scoring RUN` (argparse, `RUN` a positive int via `pipeline.positive`):
   `with Session(engine) as session, session.begin():` `run = session.get(Run, RUN)`, `None` → exit non-zero
   "run N not found"; `scoring_pass = score_run(session, run)`; print `report(session, scoring_pass)` (still inside the
   block: the pass commits when it closes). The `get` goes inside `begin()`: in SQLAlchemy 2 a `get` first starts a
-  transaction, and a later `session.begin()` raises `InvalidRequestError`. `ValueError` → `sys.exit(message)` (the
-  block rolls back, nothing is written). No `llm.connect()`: Ollama may be down.
+  transaction, and a later `session.begin()` raises `InvalidRequestError`. `IncompleteRun` → `sys.exit(message)` (the
+  block rolls back, nothing is written). Any other error, a metric guard's included, keeps its traceback. No `llm.connect()`: Ollama may be down.
 
 ### 5.5 Taskfile, CLAUDE.md, roadmap
 
@@ -382,18 +399,22 @@ finished run via B4's path: embed the corpus, `enqueue_run` with k = 3, `run_onc
   and after `score_run`.
 - **re-scoring** the same run adds a second pass with the same 80 values.
 - **incomplete runs are refused, writing nothing**: a run whose job was stopped mid-generate (B4's stop pattern) →
-  `ValueError` mentioning "not answered"; a freshly enqueued run → "not retrieved"; `scoring_passes` count unchanged.
-- **pass_summary**: 8 summaries in order `hit@1, hit@3, mrr@1, mrr@3, precision@1, precision@3, recall@1, recall@3`;
-  `scored = 10`, `unscored = 0`; each `mean` equals `fmean` of its rows; `max`: precision@1 = 1.0,
-  precision@3 = 0.6333…, recall@1 = 0.6533…, recall@3 = 0.91 (hand-computed in §3); hit and mrr `max = None`.
+  `IncompleteRun` mentioning "not answered"; a freshly enqueued run → "not retrieved"; `scoring_passes` count
+  unchanged.
+- **broken stored data**: a question with an empty `relevant_passage_ids` → `score_run` raises `ValueError` with the
+  note "run N, question Q".
+- **pass_summary**: `PassSummary.scored = 10`; 8 summaries in order `hit@1, hit@3, mrr@1, mrr@3, precision@1,
+  precision@3, recall@1, recall@3`; `scored = 10`, `unscored = 0`; each `mean` equals `fmean` of its rows; `ceiling`:
+  precision@1 = 1.0, precision@3 = 0.6333…, recall@1 = 0.6533…, recall@3 = 0.91 (hand-computed in §3); hit and mrr
+  `ceiling = None`.
 - **unscored rows (B6's case)**: add to a pass one extra metric `x` with 9 valued rows and 1 `null` row → `scored = 9`,
-  `unscored = 1`, mean over the 9; set one `recall@3` row's value to null → its `max` averages the other 9 questions'
-  ceilings.
+  `unscored = 1`, mean over the 9; set one `recall@3` row's value to null → its `ceiling` averages the other 9
+  questions' ceilings; `PassSummary.scored` stays 10. Nulling every row of one question → `PassSummary.scored = 9`.
 - **run_summary**: `questions = answered = 10`, `overflow = 0`; `latency["eval"]` p50 = p95 = 4.0, n = 10;
   `latency["prompt_eval"]` p50 / p95 equal `metrics.percentile` of the rows' `prompt_eval_ms`; `tokens_per_s = 500.0`;
   every component has n = 10 and non-negative values (wall-clock values aren't pinned).
 - **overflow**: a finished run with `num_ctx = 64` (every fixture prompt is longer) → `overflow = 10`.
-- **report**: on the finished run's pass, the text contains the run line, `pass N`, `scored 10/10`, the header
+- **report**: on the finished run's pass, the text contains the run line (with `temp 0`), `pass N`, `scored 10/10`, the header
   `@1 @3`, the rows `hit`, `mrr`, `precision`, `recall` and two `max` rows, and the latency rows and `tokens/s`
   with `500.0`.
 - `test_migrations.py`: unchanged; passes with the new revision.
@@ -426,7 +447,9 @@ finished run via B4's path: embed the corpus, `enqueue_run` with k = 3, `run_onc
 - **The ceiling is averaged over the questions scored for that metric**, so a B6 null doesn't count against the max.
 - **Unknown metric names sort after B5's, alphabetically**, in `pass_summary`.
 - **Metric functions raise `ValueError` on impossible inputs** instead of returning 0: a short `passage_ids` or an
-  empty relevant list means a bug upstream.
+  empty relevant list means a bug upstream. The CLI exits cleanly only on `IncompleteRun` (a user error); a metric
+  guard keeps its traceback, with the question named.
+- **Metric names are generated from `run.k`, never parsed back** from stored strings (`metrics.retrieval_names`).
 - **"scored X/Y" in the report** counts questions with at least one valued row; per-metric unscored counts get a column
   when B6 can produce them.
 - **No `relationship()` on the new models, no cascade, no extra index.**

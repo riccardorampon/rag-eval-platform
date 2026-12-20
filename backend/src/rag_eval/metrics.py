@@ -59,10 +59,17 @@ def recall_max(n_relevant: int, c: int) -> float:
     return min(c, n_relevant) / n_relevant
 
 
+RETRIEVAL = {"hit": hit, "mrr": mrr, "precision": precision, "recall": recall}  # keys are stored names: never rename
+CEILINGS = {"precision": precision_max, "recall": recall_max}
+
+
+def retrieval_names(k: int) -> dict[str, tuple[str, int]]:
+    """`{"hit@1": ("hit", 1), ...}`: every metric at every cutoff of k, in order. The one place names are made."""
+    return {f"{m}@{c}": (m, c) for m in RETRIEVAL for c in cutoffs(k)}
+
+
 def retrieval_scores(ranked: Sequence[int], relevant: Collection[int], k: int) -> dict[str, float]:
-    """Every metric at every cutoff of k. The one place metric names are made."""
-    cs = cutoffs(k)
-    return {f"{f.__name__}@{c}": f(ranked, relevant, c) for f in (hit, mrr, precision, recall) for c in cs}
+    return {name: RETRIEVAL[m](ranked, relevant, c) for name, (m, c) in retrieval_names(k).items()}
 
 
 def percentile(values: Sequence[float], p: float) -> float | None:
