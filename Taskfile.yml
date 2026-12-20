@@ -80,6 +80,32 @@ tasks:
       - task: db:up
       - uv run python -m rag_eval.pipeline {{.Q}} --embed {{.EMBED}} --k {{.K}} --gen {{.GEN}} --prompt {{.PROMPT}}{{if .NUM_CTX}} --num-ctx {{.NUM_CTX}}{{end}}
 
+  run:
+    desc: Queue a run for the worker (task run SUBSET=dev-20 EMBED=bge-m3 K=5 GEN=qwen3.5:4b PROMPT=v1 [NUM_CTX=4096])
+    dir: backend
+    requires:
+      vars: [SUBSET, EMBED, K, GEN, PROMPT]
+    cmds:
+      - task: db:up
+      - task: db:migrate
+      - uv run python -m rag_eval.jobs run --subset {{.SUBSET}} --embed {{.EMBED}} --k {{.K}} --gen {{.GEN}} --prompt {{.PROMPT}}{{if .NUM_CTX}} --num-ctx {{.NUM_CTX}}{{end}}
+
+  jobs:
+    desc: List the last 20 jobs (task jobs)
+    dir: backend
+    cmds:
+      - task: db:up
+      - uv run python -m rag_eval.jobs list
+
+  jobs:retry:
+    desc: Queue a failed job again (task jobs:retry JOB=7)
+    dir: backend
+    requires:
+      vars: [JOB]
+    cmds:
+      - task: db:up
+      - uv run python -m rag_eval.jobs retry {{.JOB}}
+
   dev:
     desc: Run db, API, worker and Vite on the host with reload
     cmds:

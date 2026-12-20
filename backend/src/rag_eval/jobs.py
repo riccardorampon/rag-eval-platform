@@ -1,6 +1,8 @@
 """Jobs: enqueue a run, claim it, run its stages with per-item commits, requeue a failure. Process: rag_eval.worker."""
 
+import argparse
 import logging
+import sys
 import threading
 import traceback
 from dataclasses import asdict, fields
@@ -217,3 +219,61 @@ def run_once(session: Session, client: llm.Client, stop: threading.Event) -> boo
     else:
         log.info("job %d (run %d): done", job_id, run_id)
     return True
+
+
+def _list(session: Session) -> None:
+    rows = session.execute(
+        select(Job, Run, Subset.name)
+        .join(Job.run)
+        .join(Subset, Subset.id == Run.subset_id)
+        .order_by(Job.id.desc())
+        .limit(20)
+    ).all()
+    if not rows:
+        print("no jobs")
+    for job, run, subset in rows:
+        line = (
+            f"job {job.id:>4}  run {run.id:>4}  {job.status:<7}  {job.stage or '-':<8}  {job.done:>6}/{job.total:<6}"
+            f"  {subset}  {run.embedding_model} k={run.k} {run.generator} {run.prompt_version} ctx={run.num_ctx}"
+        )
+        if job.status == "failed" and job.error:
+            line += f"\n           {job.error.strip().splitlines()[-1]}"
+        print(line)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="python -m rag_eval.jobs")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    run = sub.add_parser("run", help="queue a run")
+    run.add_argument("--subset", required=True)
+    run.add_argument("--embed", required=True, help="embedding model, e.g. bge-m3")
+    run.add_argument("--k", required=True, type=pipeline.positive)
+    run.add_argument("--gen", required=True, help="generator model, e.g. qwen3.5:4b")
+    run.add_argument("--prompt", required=True, choices=pipeline.prompt_versions(), help="RAG prompt version")
+    run.add_argument("--num-ctx", type=pipeline.positive, default=4096)
+    sub.add_parser("list", help="the last 20 jobs")
+    retry = sub.add_parser("retry", help="queue a failed job again")
+    retry.add_argument("job", type=int)
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO)
+
+    from rag_eval.db import engine
+
+    with Session(engine) as session:
+        try:
+            if args.cmd == "run":
+                config = RunConfig(args.embed, args.k, args.gen, args.prompt, args.num_ctx)
+                with session.begin():
+                    job = enqueue_run(session, llm.connect(), args.subset, config)
+                print(f"run {job.run_id} queued (job {job.id})")
+            elif args.cmd == "list":
+                _list(session)
+            else:
+                job = requeue(session, args.job)
+                print(f"job {job.id} queued")
+        except (ValueError, ConnectionError) as e:  # ConnectionError: Ollama is down
+            sys.exit(str(e))
+
+
+if __name__ == "__main__":
+    main()
