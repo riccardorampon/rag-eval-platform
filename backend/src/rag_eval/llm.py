@@ -27,6 +27,8 @@ class Client(Protocol):
         keep_alive: str,
     ) -> ollama.ChatResponse: ...
 
+    def show(self, model: str) -> ollama.ShowResponse: ...
+
     def list(self) -> ollama.ListResponse: ...
 
 
@@ -102,3 +104,13 @@ def warm_up_chat(client: Client, model: str, num_ctx: int) -> None:
 
 def list_models(client: Client) -> list[str]:
     return [m.model for m in client.list().models if m.model]
+
+
+def capabilities(client: Client, model: str) -> list[str] | None:
+    """What Ollama says `model` can do (`embedding`, `completion`, ...); None when it isn't pulled."""
+    try:
+        return client.show(model).capabilities or []
+    except ollama.ResponseError as e:
+        if e.status_code == 404:
+            return None
+        raise

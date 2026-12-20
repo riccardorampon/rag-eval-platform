@@ -8,9 +8,10 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
-from ollama import ChatResponse, EmbedResponse, ListResponse, Message
+from ollama import ChatResponse, EmbedResponse, ListResponse, Message, ResponseError, ShowResponse
 
 MS = 1_000_000  # ns
+EMBEDDING_MODELS = {"bge-m3:latest", "nomic-embed-text:latest"}  # show() reports any other listed model as a generator
 
 
 def _words(text: str) -> int:
@@ -81,6 +82,12 @@ class FakeOllama:
             eval_duration=2 * MS * out,
             total_duration=MS + MS * prompt + 2 * MS * out,
         )
+
+    def show(self, model: str) -> ShowResponse:
+        self.calls.append(("show", {"model": model}))
+        if model not in self.models:
+            raise ResponseError(f"model '{model}' not found", status_code=404)
+        return ShowResponse(model_info=None, capabilities=["embedding" if model in EMBEDDING_MODELS else "completion"])
 
     # Last: a method named `list` shadows the builtin in later class-scope annotations.
     def list(self) -> ListResponse:

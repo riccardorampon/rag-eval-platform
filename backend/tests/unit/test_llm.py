@@ -1,3 +1,5 @@
+import ollama
+import pytest
 from fake_ollama import FakeOllama, fake_vector
 
 from rag_eval import llm
@@ -54,3 +56,21 @@ def test_list_models_returns_names():
 def test_canonical():
     assert llm.canonical("bge-m3") == "bge-m3:latest"
     assert llm.canonical("qwen3.5:4b") == "qwen3.5:4b"
+
+
+def test_capabilities_by_role():
+    fake = FakeOllama()
+    assert llm.capabilities(fake, "bge-m3:latest") == ["embedding"]
+    assert llm.capabilities(fake, "llama3.2:latest") == ["completion"]
+    assert llm.capabilities(fake, "absent:latest") is None
+
+
+def test_capabilities_propagates_other_errors(monkeypatch):
+    fake = FakeOllama()
+
+    def boom(model: str):
+        raise ollama.ResponseError("boom", status_code=500)
+
+    monkeypatch.setattr(fake, "show", boom)
+    with pytest.raises(ollama.ResponseError):
+        llm.capabilities(fake, "bge-m3:latest")
