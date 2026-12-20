@@ -1,13 +1,23 @@
 """Jobs: enqueue a run, claim it, run its stages with per-item commits, requeue a failure. Process: rag_eval.worker."""
 
+import logging
+import threading
+import traceback
 from dataclasses import asdict, fields
 
 from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
-from rag_eval import llm, pipeline
-from rag_eval.models import Job, Run, RunResult, Subset, SubsetQuestion
+from rag_eval import embeddings, llm, pipeline
+from rag_eval.models import Job, Passage, Question, Run, RunResult, Subset, SubsetQuestion
 from rag_eval.pipeline import RunConfig
+
+log = logging.getLogger(__name__)
+LOG_EVERY = 10  # questions, during retrieve and generate
+
+
+class Stopped(Exception):
+    """The stop event was set: raised by run_job after the current item is committed."""
 
 
 def config_of(run: Run) -> RunConfig:
@@ -96,3 +106,114 @@ def requeue(session: Session, job_id: int) -> Job:
     job.status, job.error, job.finished_at = "queued", None, None
     session.commit()
     return job
+
+
+def _questions(session: Session, run: Run) -> dict[int, str]:
+    rows = session.execute(
+        select(Question.id, Question.question)
+        .join(SubsetQuestion, SubsetQuestion.question_id == Question.id)
+        .where(SubsetQuestion.subset_id == run.subset_id)
+    )
+    return {qid: text for qid, text in rows}
+
+
+def run_job(session: Session, client: llm.Client, job: Job, stop: threading.Event) -> None:
+    """Embed, retrieve, generate. What's left is derived from the data; every item is committed as it's made."""
+    run = job.run
+    config = config_of(run)
+
+    def step(stage: str, done: int, total: int) -> None:
+        job.stage, job.done, job.total = stage, done, total
+        session.commit()
+
+    def check_stop() -> None:
+        if stop.is_set():
+            raise Stopped
+
+    def progress() -> None:
+        if job.done % LOG_EVERY == 0:
+            log.info("job %d: %s %d/%d", job.id, job.stage, job.done, job.total)
+
+    # embed
+    total = session.scalar(select(func.count()).select_from(Passage)) or 0
+    already = total - embeddings.missing_count(session, config.embedding_model)
+    step("embed", already, total)
+
+    def on_batch(done: int) -> None:
+        step("embed", already + done, total)
+        check_stop()
+
+    embeddings.embed_corpus(session, client, config.embedding_model, on_batch=on_batch)
+
+    n = session.scalar(select(func.count()).where(SubsetQuestion.subset_id == run.subset_id)) or 0
+
+    # retrieve
+    ids = to_retrieve(session, run)
+    step("retrieve", n - len(ids), n)
+    log.info("job %d: retrieve, %d questions left", job.id, len(ids))
+    if ids:
+        questions = _questions(session, run)
+        pipeline.warm_up(client, config)
+        for qid in ids:
+            r = pipeline.retrieve(session, client, config, questions[qid])
+            session.add(
+                RunResult(
+                    run_id=run.id,
+                    question_id=qid,
+                    passage_ids=[h.passage_id for h in r.hits],
+                    scores=[h.score for h in r.hits],
+                    embed_timings=r.embed_timings,
+                    search_ms=r.search_ms,
+                )
+            )
+            job.done += 1
+            session.commit()
+            progress()
+            check_stop()
+
+    # generate
+    rows = to_generate(session, run)
+    step("generate", n - len(rows), n)
+    log.info("job %d: generate, %d questions left", job.id, len(rows))
+    if rows:
+        questions = _questions(session, run)
+        pipeline.warm_up(client, config)
+        for row in rows:
+            g = pipeline.generate(
+                client, config, questions[row.question_id], pipeline.passage_texts(session, row.passage_ids)
+            )
+            row.messages, row.answer, row.gen_timings = g.messages, g.answer, g.timings
+            job.done += 1
+            session.commit()
+            progress()
+            check_stop()
+
+    job.status = "done"
+    job.finished_at = func.now()  # pyright: ignore[reportAttributeAccessIssue]
+    session.commit()
+
+
+def run_once(session: Session, client: llm.Client, stop: threading.Event) -> bool:
+    """Claim one job and run it; False when there was nothing to claim. Ctrl-C and SystemExit pass through."""
+    job = claim(session)
+    if job is None:
+        return False
+    job_id, run_id = job.id, job.run_id
+    log.info("job %d (run %d, %s): %s", job_id, run_id, job.kind, "resuming" if job.stage else "started")
+    try:
+        run_job(session, client, job, stop)
+    except Stopped:
+        session.rollback()
+        job.status = "queued"
+        session.commit()
+        log.info("job %d (run %d): stopped at %s %d/%d, queued again", job_id, run_id, job.stage, job.done, job.total)
+    except Exception:
+        error = traceback.format_exc()
+        session.rollback()
+        job.status, job.error = "failed", error
+        job.finished_at = func.now()  # pyright: ignore[reportAttributeAccessIssue]
+        session.commit()
+        log.error("job %d (run %d): failed at %s\n%s", job_id, run_id, job.stage, error)
+    else:
+        log.info("job %d (run %d): done", job_id, run_id)
+    return True

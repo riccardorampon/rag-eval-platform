@@ -1,12 +1,14 @@
 from dataclasses import replace
 from datetime import UTC, datetime
+from threading import Event
 
 import pytest
 from fake_ollama import FakeOllama
 from sqlalchemy import func, select
 
-from rag_eval.jobs import claim, config_of, enqueue_run, requeue
-from rag_eval.models import Job, Run, Subset
+from rag_eval.embeddings import embed_corpus
+from rag_eval.jobs import claim, config_of, enqueue_run, requeue, run_once
+from rag_eval.models import Embedding, Job, Run, RunResult, Subset
 from rag_eval.pipeline import RunConfig
 
 CONFIG = RunConfig("bge-m3", 3, "llama3.2", "v1", 4096)
@@ -102,3 +104,169 @@ def test_requeue_clears_failure(session):
     requeue(session, job.id)
     session.refresh(job)
     assert job.status == "queued" and job.error is None and job.finished_at is None
+
+
+# --- run_job / run_once ---
+
+
+def label(call) -> str:
+    name, kw = call
+    if name == "embed" and not kw["input"]:
+        return "warm_embed"
+    if name == "chat" and not kw["messages"]:
+        return "warm_chat"
+    return name
+
+
+def fail_on(fake, monkeypatch, name, n, exc=None, on=lambda: None):
+    """On the n-th `name` call with non-empty input/messages (warm-ups don't count): run `on()`, then raise `exc`."""
+    original, count = getattr(fake, name), 0
+
+    def wrapper(**kw):
+        nonlocal count
+        if kw.get("input") or kw.get("messages"):
+            count += 1
+            if count == n:
+                on()
+                if exc is not None:
+                    raise exc
+        return original(**kw)
+
+    monkeypatch.setattr(fake, name, wrapper)
+
+
+def start(session, fake, *, embedded=True, **changes) -> Job:
+    if embedded:
+        embed_corpus(session, fake, "bge-m3")
+    job = enqueue_run(session, fake, "fixture", replace(CONFIG, **changes))
+    fake.calls.clear()
+    return job
+
+
+def results(session, job) -> list[RunResult]:
+    return list(session.scalars(select(RunResult).where(RunResult.run_id == job.run_id)))
+
+
+def answered(session, job) -> list[RunResult]:
+    return [r for r in results(session, job) if r.answer is not None]
+
+
+def embedded(session) -> int:
+    return session.scalar(select(func.count()).select_from(Embedding).where(Embedding.model == "bge-m3:latest"))
+
+
+def test_full_run(session):
+    fake = FakeOllama()
+    job = start(session, fake, embedded=False)
+    assert run_once(session, fake, Event()) is True
+    assert job.status == "done" and job.finished_at is not None
+    assert (job.stage, job.done, job.total) == ("generate", 10, 10)
+    assert embedded(session) == 223
+    rows = results(session, job)
+    assert len(rows) == 10 and all(r.answer is not None for r in rows)
+    warm = ["warm_embed", "warm_chat"]
+    assert [label(c) for c in fake.calls] == ["embed"] * 4 + warm + ["embed"] * 10 + warm + ["chat"] * 10
+    chats = [kw for name, kw in fake.calls if name == "chat"]
+    assert all(kw["options"]["num_ctx"] == 4096 for kw in chats)
+    assert all(kw["options"]["temperature"] == 0.0 for kw in chats if kw["messages"])
+    assert run_once(session, fake, Event()) is False
+
+
+def test_resume_after_failure_mid_generate(session, monkeypatch):
+    fake = FakeOllama()
+    job = start(session, fake)
+    fail_on(fake, monkeypatch, "chat", 4, RuntimeError("ollama died"))
+    assert run_once(session, fake, Event()) is True
+    assert job.status == "failed" and "RuntimeError" in (job.error or "") and job.finished_at is not None
+    assert len(results(session, job)) == 10
+    snapshot = [(r.question_id, r.answer, r.messages, r.gen_timings) for r in answered(session, job)]
+    assert len(snapshot) == 3
+
+    monkeypatch.undo()
+    requeue(session, job.id)
+    fake.calls.clear()
+    assert run_once(session, fake, Event()) is True
+    assert job.status == "done"
+    after = {r.question_id: (r.question_id, r.answer, r.messages, r.gen_timings) for r in answered(session, job)}
+    assert [after[qid] for qid, *_ in snapshot] == snapshot
+    assert [label(c) for c in fake.calls] == ["warm_embed", "warm_chat"] + ["chat"] * 7
+
+
+def test_resume_after_kill_mid_retrieve(session, monkeypatch):
+    fake = FakeOllama()
+    job = start(session, fake)
+    fail_on(fake, monkeypatch, "embed", 4, KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        run_once(session, fake, Event())
+    session.rollback()  # a new process
+    assert job.status == "running" and len(results(session, job)) == 3
+
+    monkeypatch.undo()
+    fake.calls.clear()
+    assert run_once(session, fake, Event()) is True
+    assert job.status == "done"
+    warm = ["warm_embed", "warm_chat"]
+    assert [label(c) for c in fake.calls] == warm + ["embed"] * 7 + warm + ["chat"] * 10
+
+
+def test_stop_mid_generate(session, monkeypatch):
+    fake, stop = FakeOllama(), Event()
+    job = start(session, fake)
+    fail_on(fake, monkeypatch, "chat", 2, on=stop.set)
+    assert run_once(session, fake, stop) is True
+    assert job.status == "queued" and (job.stage, job.done) == ("generate", 2) and job.started_at is not None
+    assert len(answered(session, job)) == 2
+
+    stop.clear()
+    assert run_once(session, fake, stop) is True
+    assert job.status == "done" and len(answered(session, job)) == 10
+
+
+def test_stop_mid_embed(session, monkeypatch):
+    fake, stop = FakeOllama(), Event()
+    job = start(session, fake, embedded=False)
+    fail_on(fake, monkeypatch, "embed", 1, on=stop.set)
+    assert run_once(session, fake, stop) is True
+    assert job.status == "queued" and (job.stage, job.done, job.total) == ("embed", 64, 223)
+    assert embedded(session) == 64
+
+    stop.clear()
+    assert run_once(session, fake, stop) is True
+    assert job.status == "done" and embedded(session) == 223
+
+
+def test_failure_mid_embed_keeps_batches(session, monkeypatch):
+    fake = FakeOllama()
+    job = start(session, fake, embedded=False)
+    fail_on(fake, monkeypatch, "embed", 2, RuntimeError("ollama died"))
+    assert run_once(session, fake, Event()) is True
+    assert job.status == "failed" and (job.stage, job.done) == ("embed", 64)
+    assert embedded(session) == 64
+
+    monkeypatch.undo()
+    requeue(session, job.id)
+    fake.calls.clear()
+    assert run_once(session, fake, Event()) is True
+    assert job.status == "done" and embedded(session) == 223
+    batches = [kw["input"] for name, kw in fake.calls if name == "embed" and len(kw["input"]) > 1]
+    assert [len(b) for b in batches] == [64, 64, 31]  # resumed from 64, not 0
+
+
+def test_k_larger_than_corpus_fails_job(session):
+    fake = FakeOllama()
+    job = start(session, fake, k=500)
+    assert run_once(session, fake, Event()) is True
+    assert job.status == "failed" and job.stage == "retrieve" and "k=500" in (job.error or "")
+    assert results(session, job) == []
+
+
+def test_complete_run_requeued_makes_no_calls(session):
+    fake = FakeOllama()
+    job = start(session, fake)
+    assert run_once(session, fake, Event()) is True
+    job.status = "failed"
+    session.commit()
+    requeue(session, job.id)
+    fake.calls.clear()
+    assert run_once(session, fake, Event()) is True
+    assert job.status == "done" and fake.calls == []
