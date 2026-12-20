@@ -77,15 +77,17 @@ Nothing else reaches into pipeline internals.
 | hit@k, MRR, precision@k, recall@k | deterministic, by passage ID | Did retrieval find the right passages, at what rank? |
 | Answer correctness | judge LLM vs. reference answer | Is the answer right? |
 | Faithfulness | judge LLM: claims in the answer supported by the retrieved passages | Did the model make things up? |
-| Latency | from Ollama timings (`total_duration`, `prompt_eval_duration`, `eval_duration`, `eval_count`) | Per question: embedding, retrieval, generation ms, tokens/s. p50/p95 per run |
+| Latency | from `run_results` timings: embed, search and generation wall ms, prompt-eval and eval ms, tokens/s (Σ eval tokens / Σ eval time) | p50/p95 per run (linear interpolation) |
 
-- Recall@k is capped by k when a question has more relevant passages than k (up to 157 in BioASQ): report it, do not rank configs on it alone.
+- Recall@k is capped by k when a question has more relevant passages than k (up to 77 in the test split): report it, do not rank configs on it alone.
+  Precision@k is capped by |R| / k when a question has fewer relevant passages than k. `task rescore` prints both ceilings.
 - Store the judge's reasoning with every verdict: failure analysis needs it.
 - **Failure categories** (derived per question, used as UI filters):
   - retrieval miss: no relevant passage retrieved, answer wrong
   - hallucination: low faithfulness
   - generation failure: relevant passage retrieved, answer faithful, but wrong
-- All metric results go in one per-sample score table (scoring pass × question × metric), so new metrics are new rows.
+- Quality metrics go in one per-sample score table (scoring pass × question × metric, cutoff in the name, e.g. `hit@5`), so new metrics are new rows.
+  Latency and the overflow count are computed from `run_results` on read.
 
 ### UI
 
@@ -165,7 +167,7 @@ task data:embed MODEL=bge-m3
 task run SUBSET=dev-20 EMBED=bge-m3 K=5 GEN=qwen3.5:4b PROMPT=v1   # queue a run; the worker runs it
 task jobs              # last 20 jobs: status, stage, progress, error
 task jobs:retry JOB=7  # queue a failed job again (resumes where it stopped)
-task rescore RUN=7 JUDGE=gemma3:4b   # re-score in the terminal, prints metrics
+task rescore RUN=7     # score a finished run, print metrics (B6 adds JUDGE=)
 task test:unit         # no DB, no Ollama
 task test:integration  # real Postgres test DB + fixture, fake Ollama client
 task test:e2e          # Playwright on the full Compose stack + fixture + real small models
