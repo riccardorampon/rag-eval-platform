@@ -3,6 +3,7 @@
 import logging
 import signal
 import threading
+import time
 
 from sqlalchemy import Connection, select, text
 from sqlalchemy.orm import Session
@@ -22,6 +23,8 @@ def try_worker_lock(conn: Connection) -> bool:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # The handlers set `stop`; this thread only reads it (is_set) and never blocks in stop.wait(): a signal arriving
+    # while wait() holds the Event's lock would run set() on the same thread and deadlock on that lock.
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
@@ -37,7 +40,8 @@ def main() -> None:
             if not waiting:
                 log.info("waiting for the worker lock (another worker is running)")
                 waiting = True
-            if stop.wait(POLL_SECONDS):
+            time.sleep(POLL_SECONDS)
+            if stop.is_set():
                 log.info("worker stopped")
                 return
         # Holding the lock, this is the only worker: any `running` job is an orphan and claim() resumes it.
@@ -46,7 +50,7 @@ def main() -> None:
             with Session(engine) as session:
                 claimed = jobs.run_once(session, client, stop)
             if not claimed:
-                stop.wait(POLL_SECONDS)
+                time.sleep(POLL_SECONDS)
     log.info("worker stopped")
 
 
