@@ -2,13 +2,14 @@ from dataclasses import asdict, replace
 
 import pytest
 from fake_ollama import FakeOllama
-from sqlalchemy import exists, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, StatementError
 
+from rag_eval import jobs
 from rag_eval.data import create_subset
 from rag_eval.embeddings import embed_corpus, embed_query, search
 from rag_eval.llm import Timings
-from rag_eval.models import Passage, Question, Run, RunResult, Subset, SubsetQuestion
+from rag_eval.models import Passage, Question, Run, RunResult, Subset
 from rag_eval.pipeline import RunConfig, answer, passage_texts, retrieve
 
 CONFIG = RunConfig("bge-m3", 5, "qwen3.5:4b", "v1", 4096)
@@ -137,23 +138,5 @@ def test_resume_queries(session):
     session.add_all([result(other, 4388)] + [generated(other, i) for i in ids[1:]])
     session.flush()
 
-    # Copies of B4's resume queries, written before B4 exists. When B4 lands, test its functions instead.
-    to_retrieve = (
-        select(SubsetQuestion.question_id)
-        .where(
-            SubsetQuestion.subset_id == run.subset_id,
-            ~exists().where(RunResult.run_id == run.id, RunResult.question_id == SubsetQuestion.question_id),
-        )
-        .order_by(SubsetQuestion.position)
-    )
-    to_generate = (
-        select(RunResult.question_id)
-        .join(
-            SubsetQuestion,
-            (SubsetQuestion.subset_id == run.subset_id) & (SubsetQuestion.question_id == RunResult.question_id),
-        )
-        .where(RunResult.run_id == run.id, RunResult.answer.is_(None))
-        .order_by(SubsetQuestion.position)
-    )
-    assert list(session.scalars(to_retrieve)) == [3581]
-    assert list(session.scalars(to_generate)) == [3830, 2744]  # position order, not ID order
+    assert jobs.to_retrieve(session, run) == [3581]
+    assert [r.question_id for r in jobs.to_generate(session, run)] == [3830, 2744]  # position order, not ID order

@@ -48,6 +48,7 @@ browser ──> frontend ──HTTP──> api ──(jobs table)──> worker 
 - **api** and **worker** are the same backend image with different commands.
 - **Job queue = a Postgres table.** The API inserts a job row; the worker claims it with `SELECT ... FOR UPDATE SKIP LOCKED`. No Redis, no Celery.
 - **One job at a time.** The GPU is the bottleneck; parallel jobs only distort latency numbers.
+- **One worker at a time.** The worker holds a Postgres advisory lock for its whole life; a second worker (e.g. `task dev` and `task up` on the shared DB) logs `waiting for the worker lock` and waits. Don't run `task up`'s worker while developing worker code: during a `watchfiles` restart it can take the job over with the image's older code.
 - The worker is a separate process so jobs survive API restarts and dev auto-reload. Long-running work never runs in a request handler.
 
 ### RAG pipeline
@@ -161,6 +162,9 @@ task doctor            # Docker, db, Ollama (host + container), models pulled
 task dev               # start everything for development
 task data:import       # BioASQ into the dev DB + standard subsets
 task data:embed MODEL=bge-m3
+task run SUBSET=dev-20 EMBED=bge-m3 K=5 GEN=qwen3.5:4b PROMPT=v1   # queue a run; the worker runs it
+task jobs              # last 20 jobs: status, stage, progress, error
+task jobs:retry JOB=7  # queue a failed job again (resumes where it stopped)
 task rescore RUN=7 JUDGE=gemma3:4b   # re-score in the terminal, prints metrics
 task test:unit         # no DB, no Ollama
 task test:integration  # real Postgres test DB + fixture, fake Ollama client

@@ -121,7 +121,7 @@ def answer(session: Session, client: llm.Client, config: RunConfig, question: st
     return r, generate(client, config, question, r.texts)
 
 
-def _positive(value: str) -> int:
+def positive(value: str) -> int:
     n = int(value)
     if n < 1:
         raise argparse.ArgumentTypeError(f"must be >= 1, got {n}")
@@ -138,10 +138,10 @@ def main() -> None:
     )
     parser.add_argument("question_id", type=int)
     parser.add_argument("--embed", required=True, help="embedding model, e.g. bge-m3")
-    parser.add_argument("--k", required=True, type=_positive)
+    parser.add_argument("--k", required=True, type=positive)
     parser.add_argument("--gen", required=True, help="generator model, e.g. qwen3.5:4b")
     parser.add_argument("--prompt", required=True, choices=prompt_versions(), help="RAG prompt version")
-    parser.add_argument("--num-ctx", type=_positive, default=4096)
+    parser.add_argument("--num-ctx", type=positive, default=4096)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     config = RunConfig(args.embed, args.k, args.gen, args.prompt, args.num_ctx)

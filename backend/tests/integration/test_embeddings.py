@@ -115,3 +115,9 @@ def test_nomic_document_prefix_reaches_client(session):
     assert calls
     assert all(kw["model"] == "nomic-embed-text:latest" for kw in calls)
     assert all(t.startswith("search_document: ") for kw in calls for t in kw["input"])
+
+
+def test_on_batch_called_after_each_commit(session):
+    seen = []
+    embed_corpus(session, FakeOllama(), "fake", on_batch=lambda d: seen.append((d, stored(session, "fake"))))
+    assert seen == [(64, 64), (128, 128), (192, 192), (223, 223)]

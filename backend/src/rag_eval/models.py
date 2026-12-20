@@ -5,7 +5,7 @@ from typing import Any
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import BigInteger, CheckConstraint, DateTime, Dialect, Double, ForeignKey, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 
 from rag_eval.llm import Timings
@@ -113,3 +113,27 @@ class RunResult(Base):
     messages: Mapped[list[dict[str, str]] | None] = mapped_column(JSONB(none_as_null=True))
     answer: Mapped[str | None] = mapped_column(Text)
     gen_timings: Mapped[Timings | None] = mapped_column(TimingsJSON)
+
+
+class Job(Base):
+    """Work for the worker (rag_eval.jobs). `stage`, `done`, `total` are for display: the data decides what's left."""
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        CheckConstraint("kind IN ('run')", name="jobs_kind"),
+        CheckConstraint("status IN ('queued', 'running', 'done', 'failed')", name="jobs_status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(Text)
+    run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"))
+    status: Mapped[str] = mapped_column(Text, server_default="queued")
+    stage: Mapped[str | None] = mapped_column(Text)
+    done: Mapped[int] = mapped_column(server_default="0")
+    total: Mapped[int] = mapped_column(server_default="0")
+    error: Mapped[str | None] = mapped_column(Text)  # full traceback of the failure
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    run: Mapped[Run] = relationship()
