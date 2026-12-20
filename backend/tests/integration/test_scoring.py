@@ -13,7 +13,7 @@ from rag_eval.embeddings import embed_corpus
 from rag_eval.jobs import enqueue_run, run_once
 from rag_eval.models import Question, Run, RunResult, Score, ScoringPass
 from rag_eval.pipeline import RunConfig
-from rag_eval.scoring import Percentiles, pass_summary, run_summary, score_run
+from rag_eval.scoring import Percentiles, pass_summary, report, run_summary, score_run
 
 CONFIG = RunConfig("bge-m3", 3, "llama3.2", "v1", 4096)
 
@@ -197,3 +197,37 @@ def test_run_summary_drops_missing_timings(session):
     assert s.latency["eval"].n == s.latency["prompt_eval"].n == 9
     assert s.latency["generate"].n == s.latency["total"].n == 10
     assert s.tokens_per_s == 500.0
+
+
+def lines(text: str) -> list[list[str]]:
+    return [line.split() for line in text.splitlines()]
+
+
+def test_report(session):
+    run = finished(session)
+    p = score_run(session, run)
+    text = report(session, p)
+    ls = lines(text)
+    run_line = next(t for t in ls if t[:2] == ["run", str(run.id)])
+    for token in ("fixture", "bge-m3:latest", "k=3", "llama3.2:latest", "v1", "4096"):
+        assert token in run_line
+    pass_line = " ".join(next(t for t in ls if t[:2] == ["pass", str(p.id)]))
+    for part in ("scored 10/10", "answered 10", "overflow 0"):
+        assert part in pass_line
+    assert any(t[-2:] == ["@1", "@3"] for t in ls)
+    for first in ("hit", "mrr", "precision", "recall", "embed", "search", "generate", "eval", "total"):
+        assert any(t[:1] == [first] for t in ls), first
+    assert any(t[:2] == ["prompt", "eval"] for t in ls)
+    maxes = [t for t in ls if t[:1] == ["max"]]
+    assert [m[1:] for m in maxes] == [["1.00", "0.63"], ["0.65", "0.91"]]
+    assert "500.0" in next(t for t in ls if t[:1] == ["tokens/s"])
+
+
+def test_report_prints_metric_without_cutoff(session):
+    p = score_run(session, finished(session))
+    qids = {r.question_id for r in rows(session, p.id)}
+    session.add_all(Score(scoring_pass_id=p.id, question_id=q, metric="x", value=1.0) for q in qids)
+    session.flush()
+    ls = lines(report(session, p))
+    last_max = max(i for i, t in enumerate(ls) if t[:1] == ["max"])
+    assert ["x", "1.00"] in ls[last_max + 1 :]

@@ -71,14 +71,15 @@ two heads: merge them with `uv run alembic merge heads -m "merge"` (in `backend/
 ### B5 `feat/scoring-retrieval-metrics` — scoring framework + first metrics
 - Pure functions: hit@k, MRR, precision@k, recall@k; latency aggregates p50/p95, tokens/s.
 - Scoring passes + scores tables (own migration); per-(question, metric) score rows; aggregates computed on read.
-- Score job kind for the worker; `task rescore RUN=…` runs inline and prints the metric table.
+- `task rescore RUN=…` runs inline and prints the metric table.
 - **Done when:** unit tests pin each metric on hand-computed cases (incl. no relevant retrieved, more relevant than k); `task rescore` prints metrics for a real run. → **M1 reached.**
 
 ### B6 `feat/judge-metrics` — LLM-as-judge (the exploration branch)
 - Versioned judge prompts; answer correctness (binary + reasoning); faithfulness (supported claims / claims + per-claim reasoning).
 - Parse failures: one retry, then `null` score with the error stored, counted as unscored.
 - Failure categories (`retrieval_miss` → `hallucination` (< 0.5) → `generation_failure`, wrong answers only).
-- A finished run auto-enqueues a score job with the default judge; `task rescore … JUDGE=… PROMPT=…`.
+- A score job kind: widen `jobs_kind`, add `scoring_pass_id`, dispatch on `kind` in `run_once`; a finished run auto-enqueues it.
+- `task rescore … JUDGE=… PROMPT=…`.
 - **Done when:** unit tests cover parsing, retry/null path and category precedence; a real rescore on `dev-20` produces verdicts with reasoning. Expect several prompt iterations here. → **M2 reached.**
 
 ### B7 `feat/ui-runs` — runs list and new run (API + UI)

@@ -106,6 +106,16 @@ tasks:
       - task: db:up
       - uv run python -m rag_eval.jobs retry {{.JOB}}
 
+  rescore:
+    desc: Score a finished run and print its metrics (task rescore RUN=7)
+    dir: backend
+    requires:
+      vars: [RUN]
+    cmds:
+      - task: db:up
+      - task: db:migrate
+      - uv run python -m rag_eval.scoring {{.RUN}}
+
   dev:
     desc: Run db, API, worker and Vite on the host with reload
     cmds:

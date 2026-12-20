@@ -3,6 +3,8 @@
 Reads `runs` and `run_results`, never writes them.
 """
 
+import argparse
+import sys
 from dataclasses import dataclass
 from statistics import fmean
 
@@ -10,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from rag_eval import jobs, metrics, pipeline
-from rag_eval.models import Question, Run, RunResult, Score, ScoringPass, SubsetQuestion
+from rag_eval.models import Question, Run, RunResult, Score, ScoringPass, Subset, SubsetQuestion
 
 RETRIEVAL = ("hit", "mrr", "precision", "recall")  # order of metrics.retrieval_scores
 CEILINGS = {"precision": metrics.precision_max, "recall": metrics.recall_max}
@@ -125,3 +127,69 @@ def run_summary(session: Session, run: Run) -> RunSummary:
         latency=latency,
         tokens_per_s=metrics.tokens_per_s(g for _, g in generated),
     )
+
+
+def _f(x: float | None, fmt: str) -> str:
+    return "-" if x is None else format(x, fmt)
+
+
+def report(session: Session, scoring_pass: ScoringPass) -> str:
+    """The text `task rescore` prints: run config, pass counts, retrieval table with ceilings, latency, tokens/s."""
+    run = session.get_one(Run, scoring_pass.run_id)
+    subset = session.get_one(Subset, run.subset_id).name
+    summaries = pass_summary(session, scoring_pass.id)
+    rs = run_summary(session, run)
+    scored = session.scalar(
+        select(func.count(Score.question_id.distinct())).where(
+            Score.scoring_pass_id == scoring_pass.id, Score.value.is_not(None)
+        )
+    )
+    out = [
+        f"run {run.id}  {subset}  {run.embedding_model}  k={run.k}  {run.generator}  "
+        f"prompt {run.prompt_version}  ctx {run.num_ctx}",
+        f"pass {scoring_pass.id}  scored {scored}/{rs.questions} questions  answered {rs.answered}  "
+        f"overflow {rs.overflow}",
+        "",
+    ]
+    table: dict[str, dict[int, MetricSummary]] = {}
+    for m in summaries:
+        if parsed := _cutoff(m.metric):
+            table.setdefault(parsed[0], {})[parsed[1]] = m
+    cs = sorted({c for row in table.values() for c in row})
+    if table:
+        out.append(f"{'retrieval':<12}" + "".join(f"{f'@{c}':>7}" for c in cs))
+        for prefix, row in table.items():
+            out.append(f"{prefix:<12}" + "".join(f"{_f(row[c].mean if c in row else None, '.2f'):>7}" for c in cs))
+            if prefix in CEILINGS:
+                out.append(f"{'  max':<12}" + "".join(f"{_f(row[c].max if c in row else None, '.2f'):>7}" for c in cs))
+    out += [f"{m.metric:<12}{_f(m.mean, '.2f'):>7}" for m in summaries if not _cutoff(m.metric)]
+    out += ["", f"{'latency ms':<14}{'p50':>8}{'p95':>8}"]
+    labels = {"prompt_eval": "  prompt eval", "eval": "  eval"}
+    for name, p in rs.latency.items():
+        out.append(f"{labels.get(name, name):<14}{_f(p.p50, '.0f'):>8}{_f(p.p95, '.0f'):>8}")
+    out.append(f"{'tokens/s':<14}{_f(rs.tokens_per_s, '.1f'):>8}   (Σ eval tokens / Σ eval time)")
+    return "\n".join(out)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="python -m rag_eval.scoring", description="Score a finished run and print its metrics"
+    )
+    parser.add_argument("run", type=pipeline.positive, help="run ID")
+    args = parser.parse_args()
+
+    from rag_eval.db import engine
+
+    try:
+        # The get goes inside begin(): a get first would autobegin, and begin() would then raise.
+        with Session(engine) as session, session.begin():
+            run = session.get(Run, args.run)
+            if run is None:
+                sys.exit(f"run {args.run} not found")
+            print(report(session, score_run(session, run)))
+    except ValueError as e:
+        sys.exit(str(e))
+
+
+if __name__ == "__main__":
+    main()
