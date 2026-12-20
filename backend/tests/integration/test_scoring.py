@@ -1,8 +1,11 @@
+import dataclasses
 from dataclasses import replace
+from statistics import fmean
 from threading import Event
 
 import pytest
 from fake_ollama import FakeOllama
+from pytest import approx
 from sqlalchemy import func, select
 
 from rag_eval import metrics
@@ -10,7 +13,7 @@ from rag_eval.embeddings import embed_corpus
 from rag_eval.jobs import enqueue_run, run_once
 from rag_eval.models import Question, Run, RunResult, Score, ScoringPass
 from rag_eval.pipeline import RunConfig
-from rag_eval.scoring import score_run
+from rag_eval.scoring import Percentiles, pass_summary, run_summary, score_run
 
 CONFIG = RunConfig("bge-m3", 3, "llama3.2", "v1", 4096)
 
@@ -91,3 +94,106 @@ def test_refuses_unretrieved_run(session):
     with pytest.raises(ValueError, match="10 questions not retrieved"):
         score_run(session, run)
     assert passes(session) == before
+
+
+def by_metric(session, pass_id: int) -> dict[str, list[Score]]:
+    out: dict[str, list[Score]] = {}
+    for s in rows(session, pass_id):
+        out.setdefault(s.metric, []).append(s)
+    return out
+
+
+def test_pass_summary(session):
+    p = score_run(session, finished(session))
+    s = pass_summary(session, p.id)
+    assert [m.metric for m in s] == [f"{m}@{c}" for m in ("hit", "mrr", "precision", "recall") for c in (1, 3)]
+    grouped = by_metric(session, p.id)
+    for m in s:
+        assert (m.scored, m.unscored) == (10, 0)
+        assert m.mean == approx(fmean(r.value for r in grouped[m.metric] if r.value is not None))
+    maxes = {m.metric: m.max for m in s}
+    assert maxes["precision@1"] == 1.0
+    assert maxes["precision@3"] == approx(0.63333333)
+    assert maxes["recall@1"] == approx(0.65333333)
+    assert maxes["recall@3"] == approx(0.91)
+    assert all(maxes[f"{m}@{c}"] is None for m in ("hit", "mrr") for c in (1, 3))
+
+
+def test_pass_summary_reads_one_pass(session):
+    run = finished(session)
+    for p in (score_run(session, run), score_run(session, run)):
+        assert all(m.scored == 10 for m in pass_summary(session, p.id))
+
+
+def test_pass_summary_k_outside_cutoffs(session):
+    p = score_run(session, finished(session, k=2))
+    s = {m.metric: m for m in pass_summary(session, p.id)}
+    assert list(s) == [f"{m}@{c}" for m in ("hit", "mrr", "precision", "recall") for c in (1, 2)]
+    assert s["precision@2"].max == approx(0.75)
+    assert s["recall@2"].max == approx(0.8066667)
+
+
+def test_unscored_rows(session):
+    p = score_run(session, finished(session))
+    qids = sorted({r.question_id for r in rows(session, p.id)})
+    values = [0.1 * i for i in range(9)]
+    session.add_all(
+        Score(scoring_pass_id=p.id, question_id=q, metric="x", value=v) for q, v in zip(qids[:9], values, strict=True)
+    )
+    session.add(Score(scoring_pass_id=p.id, question_id=qids[9], metric="x", value=None))
+    nulled = by_metric(session, p.id)["recall@3"][0]
+    nulled.value = None
+    session.flush()
+
+    s = {m.metric: m for m in pass_summary(session, p.id)}
+    assert list(s)[-1] == "x"
+    assert (s["x"].scored, s["x"].unscored, s["x"].max) == (9, 1, None)
+    assert s["x"].mean == approx(fmean(values))
+    assert (s["recall@3"].scored, s["recall@3"].unscored) == (9, 1)
+    others = [session.get_one(Question, q) for q in qids if q != nulled.question_id]
+    assert s["recall@3"].max == approx(fmean(metrics.recall_max(len(q.relevant_passage_ids), 3) for q in others))
+
+
+def results(session, run: Run) -> list[RunResult]:
+    return list(session.scalars(select(RunResult).where(RunResult.run_id == run.id)))
+
+
+def test_run_summary(session):
+    run = finished(session)
+    s = run_summary(session, run)
+    assert (s.questions, s.answered, s.overflow) == (10, 10, 0)
+    assert list(s.latency) == ["embed", "search", "generate", "prompt_eval", "eval", "total"]
+    for p in s.latency.values():
+        assert p.n == 10 and p.p50 is not None and p.p95 is not None and 0 <= p.p50 <= p.p95
+    assert s.latency["eval"] == Percentiles(4.0, 4.0, 10)
+    prompt_eval = [
+        t.prompt_eval_ms for r in results(session, run) if (t := r.gen_timings) and t.prompt_eval_ms is not None
+    ]
+    assert s.latency["prompt_eval"].p50 == metrics.percentile(prompt_eval, 0.5)
+    assert s.latency["prompt_eval"].p95 == metrics.percentile(prompt_eval, 0.95)
+    assert s.tokens_per_s == 500.0
+
+
+def test_run_summary_overflow(session):
+    assert run_summary(session, finished(session, num_ctx=64)).overflow == 10
+
+
+def test_run_summary_of_unstarted_run(session):
+    fake = FakeOllama()
+    embed_corpus(session, fake, "bge-m3")
+    s = run_summary(session, enqueue_run(session, fake, "fixture", CONFIG).run)
+    assert (s.questions, s.answered, s.overflow) == (10, 0, 0)
+    assert all(p == Percentiles(None, None, 0) for p in s.latency.values())
+    assert s.tokens_per_s is None
+
+
+def test_run_summary_drops_missing_timings(session):
+    run = finished(session)
+    rr = results(session, run)[0]
+    assert rr.gen_timings is not None
+    rr.gen_timings = dataclasses.replace(rr.gen_timings, eval_ms=None, prompt_eval_ms=None)
+    session.flush()
+    s = run_summary(session, run)
+    assert s.latency["eval"].n == s.latency["prompt_eval"].n == 9
+    assert s.latency["generate"].n == s.latency["total"].n == 10
+    assert s.tokens_per_s == 500.0
