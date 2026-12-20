@@ -30,6 +30,7 @@ services:
     <<: *backend
     command: python -m rag_eval.worker
     init: true
+    restart: unless-stopped
     depends_on:
       migrate: { condition: service_completed_successfully }
 
