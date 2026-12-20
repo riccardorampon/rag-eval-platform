@@ -137,3 +137,25 @@ class Job(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     run: Mapped[Run] = relationship()
+
+
+class ScoringPass(Base):
+    """Metrics computed over a stored run (rag_eval.scoring). Written whole, in one transaction, with its scores."""
+
+    __tablename__ = "scoring_passes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Score(Base):
+    """Quality metrics only; latency is read from `run_results`. The cutoff is in the name (`hit@5`)."""
+
+    __tablename__ = "scores"
+
+    scoring_pass_id: Mapped[int] = mapped_column(ForeignKey("scoring_passes.id"), primary_key=True)
+    question_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("questions.id"), primary_key=True)
+    metric: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[float | None] = mapped_column(Double)
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
