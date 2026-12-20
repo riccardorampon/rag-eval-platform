@@ -3,7 +3,7 @@
 import argparse
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import timedelta
 from typing import NamedTuple
 
@@ -44,11 +44,14 @@ def missing_count(session: Session, model: str) -> int:
     return session.scalar(select(func.count()).select_from(Passage).where(_not_embedded(model))) or 0
 
 
-def embed_corpus(session: Session, client: llm.Client, model: str) -> int:
+def embed_corpus(
+    session: Session, client: llm.Client, model: str, on_batch: Callable[[int], None] | None = None
+) -> int:
     """Embed every passage that has no row for `model`; return how many this call embedded.
 
     Commits after each batch (unlike `data.load`, where the caller owns the transaction): the DB is the
     checkpoint, so an interrupted run resumes and a finished model costs one query. Never warms up: not timed.
+    `on_batch(done)` runs after each batch is committed, with the count embedded so far by this call.
     """
     model = llm.canonical(model)
     doc_prefix = prefixes(model)[1]
@@ -69,6 +72,8 @@ def embed_corpus(session: Session, client: llm.Client, model: str) -> int:
         done += len(rows)
         eta = timedelta(seconds=round((time.monotonic() - start) / done * (total - done)))
         log.info("%s: %d/%d embedded, ~%s left", model, done, total, eta)
+        if on_batch:
+            on_batch(done)
     return done
 
 
